@@ -33,6 +33,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import torch
@@ -162,8 +163,9 @@ def evaluate(obs, nu_true, nu_hat, truth, evaluation, estimators):
     }
 
 
-def run(args):
-    start = time.time()
+def train_models(args):
+    """Simulation, the pipeline's profilers and flows, the moment-curve estimators and the SBI-DGPO
+    fine-tuning routine; shared by this comparison and scripts/reco_inference.py."""
     config = yaml.safe_load((ROOT / "config" / "toy.yaml").read_text())
     physics, data, sampling, evaluation = config["physics"], config["data"], config["sampling"], config["evaluation"]
     masses = [float(m) for m in data["template_masses_gev"]]
@@ -179,13 +181,12 @@ def run(args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     def simulate(mass, n, stream):
-        """Independent event streams: 1 templates, 2 adaptation, 3 evaluation, 4/5 offset templates."""
+        """Independent event streams: 1 templates, 2 adaptation, 3 evaluation, 4/5 offset templates
+        (7-9 are used by scripts/reco_inference.py)."""
         return generate_events(mass, n, physics, np.random.default_rng([seed, stream, int(round(mass * 10))]))
 
     templates = {m: simulate(m, n_template, 1) for m in masses}
-    adapt = {t: simulate(t, n_real, 2) for t in truths}
-    held_out = {t: simulate(t, n_real, 3) for t in truths}
-    log(f"simulated {n_template}/template and {n_real}/dataset at {len(truths)} masses on {device}")
+    log(f"simulated {n_template}/template on {device}")
 
     # the pipeline's profilers and flow, trained as in pipeline.run_training
     rng = np.random.default_rng(seed + 1)
@@ -239,6 +240,20 @@ def run(args):
                    full_scaler, masses, {}, dgpo, sampling, 8192, device, np.random.default_rng(scenario),
                    estimator=reward)
         return policy
+
+    return SimpleNamespace(**{k: v for k, v in locals().items() if k != "args"})
+
+
+def run(args):
+    start = time.time()
+    s = train_models(args)
+    seed, masses, truths, n_real, device, simulate, sbi_dgpo = (
+        s.seed, s.masses, s.truths, s.n_real, s.device, s.simulate, s.sbi_dgpo)
+    condition_scaler, target_scaler, sampling, evaluation, dgpo = (
+        s.condition_scaler, s.target_scaler, s.sampling, s.evaluation, s.dgpo)
+    flow, cond_flow, train, visible_mc, full_mc, toy = s.flow, s.cond_flow, s.train, s.visible_mc, s.full_mc, s.toy
+    adapt = {t: simulate(t, n_real, 2) for t in truths}
+    held_out = {t: simulate(t, n_real, 3) for t in truths}
 
     rewards = {"sbi_toy": Reward(toy["visible"].estimate, toy["full"].estimate),
                "sbi_new": Reward(visible_mc.estimate, full_mc.estimate)}

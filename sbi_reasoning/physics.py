@@ -232,3 +232,46 @@ def fit_mass_peak(
         return float(parameters[1]), abs(float(parameters[2]))
     except (RuntimeError, ValueError):
         return float(np.median(values)), initial_sigma
+
+
+def mt2_massless(observables: np.ndarray, iterations: int = 40, device: str = "cpu") -> np.ndarray:
+    """MT2 for massless visible and invisible daughters, the standard visible-only mass variable for
+    pair-produced parents (its endpoint is the parent mass):
+
+        MT2 = min over q1 + q2 = MET of max(mT(l1, q1), mT(l2, q2)),  mT^2 = 2(|p||q| - p.q).
+
+    max(mT1^2, mT2^2) is convex in q1, so a nested ternary search over q1 in a box around MET/2
+    finds the minimum exactly up to (2/3)^iterations of the box size."""
+    import torch
+
+    x = torch.as_tensor(np.asarray(observables, dtype=np.float64), device=device)
+    p1, p2, met = x[:, 1:3], x[:, 5:7], x[:, 8:10]
+    n1, n2 = p1.norm(dim=1, keepdim=True), p2.norm(dim=1, keepdim=True)
+    half = 3.0 * (met.norm(dim=1) + n1[:, 0] + n2[:, 0]) + 1.0
+    centre = 0.5 * met
+
+    def g(qx, qy):  # qx, qy: (events, k)
+        q1 = torch.stack([qx, qy], -1)
+        q2 = met[:, None, :] - q1
+        f1 = 2.0 * (n1 * q1.norm(dim=-1) - (p1[:, None, :] * q1).sum(-1))
+        f2 = 2.0 * (n2 * q2.norm(dim=-1) - (p2[:, None, :] * q2).sum(-1))
+        return torch.maximum(f1, f2)
+
+    def inner(qx):  # min over qy for each of the k columns of qx
+        lo = (centre[:, 1] - half)[:, None].expand_as(qx).clone()
+        hi = (centre[:, 1] + half)[:, None].expand_as(qx).clone()
+        for _ in range(iterations):
+            a, b = lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0
+            left = g(qx, a) < g(qx, b)
+            hi = torch.where(left, b, hi)
+            lo = torch.where(left, lo, a)
+        return g(qx, 0.5 * (lo + hi))
+
+    lo, hi = (centre[:, 0] - half)[:, None], (centre[:, 0] + half)[:, None]
+    for _ in range(iterations):
+        a, b = lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0
+        values = inner(torch.cat([a, b], 1))
+        left = values[:, :1] < values[:, 1:]
+        hi = torch.where(left, b, hi)
+        lo = torch.where(left, lo, a)
+    return np.sqrt(np.maximum(inner(0.5 * (lo + hi))[:, 0].cpu().numpy(), 0.0))

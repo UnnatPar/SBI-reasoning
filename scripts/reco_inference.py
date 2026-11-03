@@ -1,0 +1,215 @@
+"""Does neutrino reconstruction add information about the parent mass?
+
+The mass is measured on pseudo-datasets of N events, from the visible particles alone and from the
+visible particles plus each method's reconstructed neutrinos, with two inference methods each:
+
+  sbi   moment-curve SBI, trained on 400/500/600 templates (linear classifier and MLP);
+        for a reconstruction, the classifier is retrained on reconstructed template events
+  hist  binned profile-likelihood template fit: visible = MT2, reconstructed = the per-event mean
+        of the two reconstructed parent masses; templates every 25 GeV from 400 to 600, with
+        horizontal (quantile) morphing in between
+
+The quantity of interest is the spread (sd) of the estimate over pseudo-datasets at a fixed truth
+mass: the measurement uncertainty. Every reconstruction is applied to template and test events by
+the same procedure at the same dataset size N. For the dataset-adaptive methods (cond_sft and
+sbi_dgpo) each N-event chunk is adapted on its own visible events only, so no information from
+other events enters a chunk's reconstruction.
+
+Reconstructions: noise (random neutrinos independent of the event: a control that must not beat
+visible-only), oracle (true neutrinos), sft, truth_dgpo, cond_sft (mass-conditioned flow at the
+chunk's visible estimate), sbi_dgpo (moment-curve SBI-DGPO, unshifted: the retrained classifier
+absorbs the offset).
+
+    python scripts/reco_inference.py --seed 0      # ~1 h on a T4
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT.parent))
+from sbi_dgpo import Reward, log, reconstruct, train_models, train_truth_dgpo  # noqa: E402
+from sbi_reasoning.moment_curve import MomentCurve, full_features, visible_features  # noqa: E402
+from sbi_reasoning.pipeline import independent_dgpo_seed  # noqa: E402
+from sbi_reasoning.physics import mt2_massless, reconstruct_parent_masses  # noqa: E402
+
+RECONSTRUCTIONS = ["noise", "oracle", "sft", "truth_dgpo", "cond_sft", "sbi_dgpo"]
+HIST_BINS = {"visible": np.arange(0.0, 800.0 + 1e-9, 5.0), "reco": np.arange(0.0, 1200.0 + 1e-9, 5.0)}
+
+
+class TemplateFit:
+    """Binned Poisson likelihood in one variable. Template samples at grid masses; between grid
+    points the distribution is the quantile interpolation of its two neighbours (Read's horizontal
+    morphing), so shifting narrow peaks are interpolated correctly."""
+
+    def __init__(self, samples: dict[float, np.ndarray], bins: np.ndarray, step_gev: float = 0.25):
+        grid = np.array(sorted(samples))
+        n = min(len(v) for v in samples.values())
+        rng = np.random.default_rng(0)
+        quantiles = {m: np.sort(rng.choice(samples[m], n, replace=False)) for m in grid}
+        self.scan = np.arange(grid[0], grid[-1] + 1e-9, step_gev)
+        self.bins = bins
+        log_p = []
+        for m in self.scan:
+            k = min(np.searchsorted(grid, m, side="right") - 1, len(grid) - 2)
+            w = (m - grid[k]) / (grid[k + 1] - grid[k])
+            values = (1.0 - w) * quantiles[grid[k]] + w * quantiles[grid[k + 1]]
+            counts = np.histogram(values, bins=bins)[0] + 0.5
+            log_p.append(np.log(counts / counts.sum()))
+        self.log_p = np.array(log_p)
+
+    def fit(self, values: np.ndarray) -> tuple[float, float]:
+        """Best-fit mass and the half-width of the Delta(-2 ln L) = 1 interval."""
+        nll = -2.0 * self.log_p @ np.histogram(values, bins=self.bins)[0]
+        nll -= nll.min()
+        inside = self.scan[nll <= 1.0]
+        return float(self.scan[np.argmin(nll)]), float(0.5 * (inside.max() - inside.min()))
+
+
+def run(args):
+    start = time.time()
+    s = train_models(args)
+    device, seed, masses, simulate = s.device, s.seed, s.masses, s.simulate
+    chunk = args.chunk
+
+    truth_policy = copy.deepcopy(s.flow)
+    train_truth_dgpo(truth_policy, s.flow, s.condition_scaler.transform(s.train["observables"]),
+                     s.target_scaler.transform(s.train["neutrino_target"]), s.dgpo, s.sampling,
+                     s.dgpo["iterations"], device, np.random.default_rng([seed, 99]))
+    reward = Reward(s.visible_mc.estimate, s.full_mc.estimate)
+
+    def reconstruct_dataset(name, events, key):
+        """Reconstruct `events` chunk by chunk; adaptive methods see one chunk at a time."""
+        obs, n = events["observables"], len(events["observables"])
+        assert n % chunk == 0, (n, chunk)
+        if name == "oracle":
+            return events["neutrino_target"]
+        if name == "noise":
+            z = np.random.default_rng([seed, 11, key]).standard_normal((n, 6)).astype(np.float32)
+            return s.target_scaler.inverse(z)
+        out = []
+        for c in range(n // chunk):
+            part = {k: v[c * chunk:(c + 1) * chunk] for k, v in events.items()}
+            noise = np.random.default_rng([seed, 10, key, c]).standard_normal((chunk, 6)).astype(np.float32)
+            mass = None
+            if name in ("sft", "truth_dgpo"):
+                flow = s.flow if name == "sft" else truth_policy
+            elif name == "cond_sft":
+                flow, mass = s.cond_flow, s.visible_mc.estimate(part["observables"])
+            else:
+                flow = s.sbi_dgpo(reward, part, 0.0, independent_dgpo_seed(seed * 1000 + key, c))
+            out.append(reconstruct(flow, part["observables"], s.condition_scaler, s.target_scaler, s.sampling,
+                                   noise, device, mass=mass))
+        return np.concatenate(out)
+
+    def mean_mass(obs, nu):
+        return reconstruct_parent_masses(obs[:, :8].reshape(-1, 2, 4), nu.reshape(-1, 2, 3), 0.0).mean(1)
+
+    mt2 = lambda obs: mt2_massless(obs, device=str(device))  # noqa: E731
+    grid = [float(m) for m in np.arange(400.0, 600.0 + 1e-9, args.hist_step)]
+    sbi_templates = {m: simulate(m, args.n_sbi_template, 7) for m in masses}
+    hist_templates = {m: simulate(m, args.n_hist_template, 8) for m in grid}
+    tests = {t: simulate(t, args.pseudo * chunk, 9) for t in args.truths}
+    labels = np.concatenate([np.full(args.n_sbi_template, c, dtype=np.int64) for c in range(3)])
+    sbi_obs = np.concatenate([sbi_templates[m]["observables"] for m in masses])
+    log(f"simulated SBI templates {args.n_sbi_template}, histogram templates {args.n_hist_template} at "
+        f"{len(grid)} masses, {args.pseudo} x {chunk} test events at {args.truths}")
+
+    # visible-only inference
+    estimators, fits, test_inputs, closure = {}, {}, {}, {}
+    estimators[("visible", "sbi_lin")] = MomentCurve(visible_features, masses, 50.0).fit(
+        (sbi_obs,), labels, args.folds, args.linear_epochs, device, seed + 20)
+    estimators[("visible", "sbi_mlp")] = MomentCurve(visible_features, masses, 50.0, s.hidden).fit(
+        (sbi_obs,), labels, args.folds, args.mlp_epochs, device, seed + 21)
+    fits["visible"] = TemplateFit({m: mt2(d["observables"]) for m, d in hist_templates.items()}, HIST_BINS["visible"])
+    for t, d in tests.items():
+        test_inputs[("visible", t)] = ((d["observables"],), mt2(d["observables"]))
+    log("visible-only estimators ready")
+
+    # inference on each reconstruction, retrained on reconstructed template events
+    for r, name in enumerate(RECONSTRUCTIONS):
+        nu = np.concatenate([reconstruct_dataset(name, sbi_templates[m], 100 + 10 * r + i)
+                             for i, m in enumerate(masses)])
+        estimators[(name, "sbi_lin")] = MomentCurve(full_features, masses, 50.0).fit(
+            (sbi_obs, nu), labels, args.folds, args.linear_epochs, device, seed + 30 + r)
+        estimators[(name, "sbi_mlp")] = MomentCurve(full_features, masses, 50.0, s.hidden).fit(
+            (sbi_obs, nu), labels, args.folds, args.mlp_epochs, device, seed + 40 + r)
+        fits[name] = TemplateFit({m: mean_mass(d["observables"], reconstruct_dataset(name, d, 300 + 50 * r + i))
+                                  for i, (m, d) in enumerate(hist_templates.items())}, HIST_BINS["reco"])
+        for i, (t, d) in enumerate(tests.items()):
+            nu_t = reconstruct_dataset(name, d, 600 + 50 * r + i)
+            test_inputs[(name, t)] = ((d["observables"], nu_t), mean_mass(d["observables"], nu_t))
+        log(f"{name}: estimators trained and test sets reconstructed ({time.time() - start:.0f} s)")
+
+    rows = []
+    for (source, t), (inputs, hist_values) in test_inputs.items():
+        for c in range(args.pseudo):
+            sl = slice(c * chunk, (c + 1) * chunk)
+            part = tuple(x[sl] for x in inputs)
+            for method in ("sbi_lin", "sbi_mlp"):
+                rows.append({"seed": seed, "truth": t, "chunk": c, "source": source, "method": method,
+                             "estimate": estimators[(source, method)].estimate(*part)})
+            estimate, width = fits[source].fit(hist_values[sl])
+            rows.append({"seed": seed, "truth": t, "chunk": c, "source": source, "method": "hist",
+                         "estimate": estimate, "scan_sigma": width})
+    for key, est in estimators.items():
+        closure["/".join(key)] = est.anchors.tolist()
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    result = {"seed": seed, "args": vars(args), "rows": rows, "anchors": closure, "wall_s": time.time() - start}
+    (out / f"reco_inference_s{seed}.json").write_text(json.dumps(result))
+    summarize(rows)
+    log(f"wrote {out / f'reco_inference_s{seed}.json'} in {result['wall_s']:.0f} s")
+
+
+def summarize(rows):
+    import collections
+    groups = collections.defaultdict(list)
+    for r in rows:
+        groups[(r["source"], r["method"], r["truth"])].append(r["estimate"])
+    print(f"{'source':12} {'method':8} " + "  ".join(f"{'bias/sd @' + format(t, 'g'):>18}"
+                                                    for t in sorted({r['truth'] for r in rows})))
+    for source in ["visible"] + RECONSTRUCTIONS:
+        for method in ("sbi_lin", "sbi_mlp", "hist"):
+            cells = [f"{np.mean(v) - t:+8.2f} / {np.std(v, ddof=1):6.2f}"
+                     for (so, me, t), v in sorted(groups.items()) if so == source and me == method]
+            if cells:
+                print(f"{source:12} {method:8} " + "  ".join(f"{c:>18}" for c in cells))
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--out", default=str(ROOT.parent / "outputs" / "reco_inference"))
+    p.add_argument("--truths", type=lambda v: [float(x) for x in v.split(",")], default=[437.5, 487.5, 537.5],
+                   help="test masses, off the template and histogram grids")
+    p.add_argument("--chunk", type=int, default=10000, help="events per pseudo-dataset N")
+    p.add_argument("--pseudo", type=int, default=30, help="pseudo-datasets per truth mass")
+    p.add_argument("--n-sbi-template", type=int, default=100000, help="reconstructed events per SBI template")
+    p.add_argument("--n-hist-template", type=int, default=50000, help="events per histogram template")
+    p.add_argument("--hist-step", type=float, default=25.0)
+    p.add_argument("--mlp-epochs", type=int, default=20)
+    # training settings, passed through to sbi_dgpo.train_models
+    p.add_argument("--n-template", type=int, default=None)
+    p.add_argument("--n-real", type=int, default=None)
+    p.add_argument("--profiler-epochs", type=int, default=None)
+    p.add_argument("--flow-epochs", type=int, default=None)
+    p.add_argument("--dgpo-iterations", type=int, default=None)
+    p.add_argument("--linear-epochs", type=int, default=100)
+    p.add_argument("--folds", type=int, default=5)
+    return p.parse_args(argv)
+
+
+if __name__ == "__main__":
+    run(parse_args())

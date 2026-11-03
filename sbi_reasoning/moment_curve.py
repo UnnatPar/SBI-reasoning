@@ -13,7 +13,9 @@ quadratic through the three anchors, and a dataset's u is projected onto that cu
     m_hat = argmin_m |u - q(m)|^2   over a window around the templates.
 
 Unlike a quadratic fitted to the template log-likelihoods, this assumes no shape for the
-likelihood, only that E_m[u] is quadratic in m between the templates.
+likelihood, only that E_m[u] is quadratic in m between the templates. With `hidden` layers the
+classifier is an MLP; u is still a mean of per-event logit differences, so the same projection
+applies, but E_m[u] is no longer guaranteed smooth (check the closure).
 """
 
 from __future__ import annotations
@@ -74,11 +76,12 @@ def full_features(observables: np.ndarray, neutrinos: np.ndarray) -> np.ndarray:
     return np.concatenate([visible_features(observables), extra], axis=1).astype(np.float32)
 
 
-def _fit_linear(x, y, epochs, device, seed):
-    """Multinomial logistic regression with the profiler's optimiser settings."""
+def _fit_linear(x, y, epochs, device, seed, hidden=()):
+    """Multinomial logistic regression (or an MLP, given `hidden`) with the profiler's optimiser
+    settings. Returns (weight, bias) for the linear model and the network itself for an MLP."""
     torch.manual_seed(seed)
     generator = torch.Generator().manual_seed(seed)
-    model = DenseNetwork(x.shape[1], 3, []).to(device)
+    model = DenseNetwork(x.shape[1], 3, list(hidden)).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=1e-4)
     xt, yt = torch.from_numpy(x).to(device), torch.from_numpy(y).to(device)
     for _ in range(epochs):
@@ -89,6 +92,8 @@ def _fit_linear(x, y, epochs, device, seed):
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             optimizer.step()
+    if hidden:
+        return model.eval().requires_grad_(False)
     layer = model.network[0]
     return (
         layer.weight.detach().cpu().numpy().astype(np.float64),
@@ -105,18 +110,28 @@ class MomentCurve:
         featurize: Callable[..., np.ndarray],
         template_masses: list[float],
         margin_gev: float = 50.0,
+        hidden: tuple[int, ...] = (),
     ):
         self.featurize = featurize
+        self.hidden = tuple(hidden)
         self.masses = np.asarray(template_masses, dtype=np.float64)
         self.window = np.arange(self.masses.min() - margin_gev, self.masses.max() + margin_gev + 1e-9, 0.1)
-        self.folds: list[tuple[Standardizer, np.ndarray, np.ndarray]] = []
+        self.folds: list[tuple] = []
         self.anchors: np.ndarray | None = None
         self.curve: np.ndarray | None = None
 
     @staticmethod
     def _diffs(phi, fold):
-        scaler, weight, bias = fold
-        logits = scaler.transform(phi).astype(np.float64) @ weight.T + bias
+        if len(fold) == 2:  # MLP
+            scaler, model = fold
+            device = next(model.parameters()).device
+            x = torch.from_numpy(scaler.transform(phi))
+            with torch.no_grad():
+                logits = torch.cat([model(x[s : s + 65536].to(device)).double().cpu()
+                                    for s in range(0, len(x), 65536)]).numpy()
+        else:
+            scaler, weight, bias = fold
+            logits = scaler.transform(phi).astype(np.float64) @ weight.T + bias
         return np.stack([logits[:, 1] - logits[:, 0], logits[:, 2] - logits[:, 1]], axis=1)
 
     def fit(self, inputs, labels, folds=5, epochs=100, device=torch.device("cpu"), seed=0):
@@ -131,8 +146,8 @@ class MomentCurve:
         for k in range(folds):
             train = fold_id != k
             scaler = Standardizer.fit(phi[train])
-            weight, bias = _fit_linear(scaler.transform(phi[train]), labels[train], epochs, device, seed * 100 + k)
-            self.folds.append((scaler, weight, bias))
+            fitted = _fit_linear(scaler.transform(phi[train]), labels[train], epochs, device, seed * 100 + k, self.hidden)
+            self.folds.append((scaler, fitted) if self.hidden else (scaler, *fitted))
             held_out[~train] = self._diffs(phi[~train], self.folds[-1])
         self.anchors = np.array([held_out[labels == c].mean(0) for c in range(3)])
         if not np.all(np.isfinite(self.anchors)):
