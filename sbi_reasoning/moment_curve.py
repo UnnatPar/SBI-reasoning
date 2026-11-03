@@ -134,14 +134,22 @@ class MomentCurve:
             logits = scaler.transform(phi).astype(np.float64) @ weight.T + bias
         return np.stack([logits[:, 1] - logits[:, 0], logits[:, 2] - logits[:, 1]], axis=1)
 
-    def fit(self, inputs, labels, folds=5, epochs=100, device=torch.device("cpu"), seed=0):
-        """`inputs`: tuple of arrays passed to `featurize`; `labels`: template index 0/1/2."""
+    def fit(self, inputs, labels, folds=5, epochs=100, device=torch.device("cpu"), seed=0, groups=None):
+        """`inputs`: tuple of arrays passed to `featurize`; `labels`: template index 0/1/2.
+        `groups` (optional): events sharing a group are kept in one fold, e.g. events whose
+        reconstruction was adapted together, so the held-out anchors see no shared adaptation."""
         phi = self.featurize(*inputs)
         fold_id = np.empty(len(labels), dtype=np.int64)
         rng = np.random.default_rng([seed, 17])
         for c in range(3):
-            index = rng.permutation(np.flatnonzero(labels == c))
-            fold_id[index] = np.arange(len(index)) % folds
+            if groups is None:
+                index = rng.permutation(np.flatnonzero(labels == c))
+                fold_id[index] = np.arange(len(index)) % folds
+            else:
+                members = labels == c
+                unique = rng.permutation(np.unique(groups[members]))
+                fold_of = dict(zip(unique.tolist(), (np.arange(len(unique)) % folds).tolist()))
+                fold_id[members] = [fold_of[g] for g in groups[members].tolist()]
         held_out = np.zeros((len(labels), 2))
         for k in range(folds):
             train = fold_id != k

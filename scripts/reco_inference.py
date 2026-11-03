@@ -7,7 +7,7 @@ visible particles plus each method's reconstructed neutrinos, with two inference
         for a reconstruction, the classifier is retrained on reconstructed template events
   hist  binned profile-likelihood template fit: visible = MT2, reconstructed = the per-event mean
         of the two reconstructed parent masses; templates every 25 GeV from 400 to 600, with
-        horizontal (quantile) morphing in between
+        horizontal (quantile) morphing in between and a 1.25 GeV kernel so -2 ln L is smooth in m
 
 The quantity of interest is the spread (sd) of the estimate over pseudo-datasets at a fixed truth
 mass: the measurement uncertainty. Every reconstruction is applied to template and test events by
@@ -50,21 +50,27 @@ HIST_BINS = {"visible": np.arange(0.0, 800.0 + 1e-9, 5.0), "reco": np.arange(0.0
 class TemplateFit:
     """Binned Poisson likelihood in one variable. Template samples at grid masses; between grid
     points the distribution is the quantile interpolation of its two neighbours (Read's horizontal
-    morphing), so shifting narrow peaks are interpolated correctly."""
+    morphing), so shifting narrow peaks are interpolated correctly. Each morphed sample is spread by
+    a Gaussian kernel of width `kernel_gev`: histogramming the samples directly makes -2 ln L jagged
+    in m (samples jump between bins), which inflates the spread and makes the scan width undercover."""
 
-    def __init__(self, samples: dict[float, np.ndarray], bins: np.ndarray, step_gev: float = 0.25):
+    def __init__(self, samples: dict[float, np.ndarray], bins: np.ndarray, step_gev: float = 0.25,
+                 kernel_gev: float = 1.25, device: str = "cpu"):
         grid = np.array(sorted(samples))
         n = min(len(v) for v in samples.values())
         rng = np.random.default_rng(0)
-        quantiles = {m: np.sort(rng.choice(samples[m], n, replace=False)) for m in grid}
+        quantiles = {m: torch.from_numpy(np.sort(rng.choice(samples[m], n, replace=False)).astype(np.float64)).to(device)
+                     for m in grid}
         self.scan = np.arange(grid[0], grid[-1] + 1e-9, step_gev)
         self.bins = bins
+        edges = torch.from_numpy(bins.astype(np.float64)).to(device)
         log_p = []
         for m in self.scan:
             k = min(np.searchsorted(grid, m, side="right") - 1, len(grid) - 2)
             w = (m - grid[k]) / (grid[k + 1] - grid[k])
             values = (1.0 - w) * quantiles[grid[k]] + w * quantiles[grid[k + 1]]
-            counts = np.histogram(values, bins=bins)[0] + 0.5
+            cdf = torch.special.ndtr((edges[None, :] - values[:, None]) / kernel_gev).sum(0)
+            counts = (cdf[1:] - cdf[:-1]).cpu().numpy() + 0.5
             log_p.append(np.log(counts / counts.sum()))
         self.log_p = np.array(log_p)
 
@@ -121,6 +127,7 @@ def run(args):
     hist_templates = {m: simulate(m, args.n_hist_template, 8) for m in grid}
     tests = {t: simulate(t, args.pseudo * chunk, 9) for t in args.truths}
     labels = np.concatenate([np.full(args.n_sbi_template, c, dtype=np.int64) for c in range(3)])
+    groups = np.arange(len(labels)) // chunk  # one group per adapted chunk: cross-fit by chunk
     sbi_obs = np.concatenate([sbi_templates[m]["observables"] for m in masses])
     log(f"simulated SBI templates {args.n_sbi_template}, histogram templates {args.n_hist_template} at "
         f"{len(grid)} masses, {args.pseudo} x {chunk} test events at {args.truths}")
@@ -128,12 +135,17 @@ def run(args):
     # visible-only inference
     estimators, fits, test_inputs, closure = {}, {}, {}, {}
     estimators[("visible", "sbi_lin")] = MomentCurve(visible_features, masses, 50.0).fit(
-        (sbi_obs,), labels, args.folds, args.linear_epochs, device, seed + 20)
+        (sbi_obs,), labels, args.folds, args.linear_epochs, device, seed + 20, groups)
     estimators[("visible", "sbi_mlp")] = MomentCurve(visible_features, masses, 50.0, s.hidden).fit(
-        (sbi_obs,), labels, args.folds, args.mlp_epochs, device, seed + 21)
-    fits["visible"] = TemplateFit({m: mt2(d["observables"]) for m, d in hist_templates.items()}, HIST_BINS["visible"])
+        (sbi_obs,), labels, args.folds, args.mlp_epochs, device, seed + 21, groups)
+    raw = {}  # the 1D template-fit variables, saved so the fit can be redone offline
+    for m, d in hist_templates.items():
+        raw[f"visible_template_{m:g}"] = mt2(d["observables"])
+    fits["visible"] = TemplateFit({m: raw[f"visible_template_{m:g}"] for m in grid}, HIST_BINS["visible"],
+                                  device=str(device))
     for t, d in tests.items():
-        test_inputs[("visible", t)] = ((d["observables"],), mt2(d["observables"]))
+        raw[f"visible_test_{t:g}"] = mt2(d["observables"])
+        test_inputs[("visible", t)] = ((d["observables"],), raw[f"visible_test_{t:g}"])
     log("visible-only estimators ready")
 
     # inference on each reconstruction, retrained on reconstructed template events
@@ -141,14 +153,17 @@ def run(args):
         nu = np.concatenate([reconstruct_dataset(name, sbi_templates[m], 100 + 10 * r + i)
                              for i, m in enumerate(masses)])
         estimators[(name, "sbi_lin")] = MomentCurve(full_features, masses, 50.0).fit(
-            (sbi_obs, nu), labels, args.folds, args.linear_epochs, device, seed + 30 + r)
+            (sbi_obs, nu), labels, args.folds, args.linear_epochs, device, seed + 30 + r, groups)
         estimators[(name, "sbi_mlp")] = MomentCurve(full_features, masses, 50.0, s.hidden).fit(
-            (sbi_obs, nu), labels, args.folds, args.mlp_epochs, device, seed + 40 + r)
-        fits[name] = TemplateFit({m: mean_mass(d["observables"], reconstruct_dataset(name, d, 300 + 50 * r + i))
-                                  for i, (m, d) in enumerate(hist_templates.items())}, HIST_BINS["reco"])
+            (sbi_obs, nu), labels, args.folds, args.mlp_epochs, device, seed + 40 + r, groups)
+        for i, (m, d) in enumerate(hist_templates.items()):
+            raw[f"{name}_template_{m:g}"] = mean_mass(d["observables"], reconstruct_dataset(name, d, 300 + 50 * r + i))
+        fits[name] = TemplateFit({m: raw[f"{name}_template_{m:g}"] for m in grid}, HIST_BINS["reco"],
+                                 device=str(device))
         for i, (t, d) in enumerate(tests.items()):
             nu_t = reconstruct_dataset(name, d, 600 + 50 * r + i)
-            test_inputs[(name, t)] = ((d["observables"], nu_t), mean_mass(d["observables"], nu_t))
+            raw[f"{name}_test_{t:g}"] = mean_mass(d["observables"], nu_t)
+            test_inputs[(name, t)] = ((d["observables"], nu_t), raw[f"{name}_test_{t:g}"])
         log(f"{name}: estimators trained and test sets reconstructed ({time.time() - start:.0f} s)")
 
     rows = []
@@ -169,6 +184,7 @@ def run(args):
     out.mkdir(parents=True, exist_ok=True)
     result = {"seed": seed, "args": vars(args), "rows": rows, "anchors": closure, "wall_s": time.time() - start}
     (out / f"reco_inference_s{seed}.json").write_text(json.dumps(result))
+    np.savez_compressed(out / f"reco_inference_raw_s{seed}.npz", **{k: v.astype(np.float32) for k, v in raw.items()})
     summarize(rows)
     log(f"wrote {out / f'reco_inference_s{seed}.json'} in {result['wall_s']:.0f} s")
 
@@ -197,7 +213,7 @@ def parse_args(argv=None):
     p.add_argument("--chunk", type=int, default=10000, help="events per pseudo-dataset N")
     p.add_argument("--pseudo", type=int, default=30, help="pseudo-datasets per truth mass")
     p.add_argument("--n-sbi-template", type=int, default=100000, help="reconstructed events per SBI template")
-    p.add_argument("--n-hist-template", type=int, default=50000, help="events per histogram template")
+    p.add_argument("--n-hist-template", type=int, default=100000, help="events per histogram template")
     p.add_argument("--hist-step", type=float, default=25.0)
     p.add_argument("--mlp-epochs", type=int, default=20)
     # training settings, passed through to sbi_dgpo.train_models
