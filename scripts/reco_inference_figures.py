@@ -3,8 +3,10 @@
     python scripts/reco_inference_figures.py outputs/reco_inference results/reco_inference
 
 Writes summary.csv and fig_sigma.png. sigma is the sd of the estimate over pseudo-datasets at one
-truth mass, pooled over truth masses (root mean variance), then averaged over seeds; ratio is
-sigma / sigma(visible) for the same inference method.
+truth mass, pooled over truth masses (root mean variance). An estimator that responds to the mass
+with slope b != 1 has its sd scaled by b, so the comparable uncertainty is sigma / b, with b fitted
+through the mean estimate at each truth mass (sigma_corr). Averaged over seeds; ratio is
+sigma_corr / sigma_corr(visible) for the same inference method.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ plt.rcParams.update({"font.size": 8, "axes.spines.top": False, "axes.spines.righ
 
 
 def per_seed(rows):
-    """{(source, method): [(sigma, bias, scan_sigma) per seed]}"""
+    """{(source, method): [(sigma_corr, bias, |bias|, scan_sigma, slope) per seed]}"""
     groups = collections.defaultdict(list)
     for r in rows:
         groups[(r["seed"], r["source"], r["method"], r["truth"])].append(r)
@@ -46,11 +48,13 @@ def per_seed(rows):
                     continue
                 est = [np.array([r["estimate"] for r in c]) for c in cells]
                 truths = [c[0]["truth"] for c in cells]
-                sigma = float(np.sqrt(np.mean([e.var(ddof=1) for e in est])))
+                slope = float(np.polyfit(truths, [e.mean() for e in est], 1)[0])
+                sigma = float(np.sqrt(np.mean([e.var(ddof=1) for e in est]))) / slope
                 bias = float(np.mean([e.mean() - t for e, t in zip(est, truths)]))
                 abs_bias = float(np.mean([abs(e.mean() - t) for e, t in zip(est, truths)]))
                 scan = [r.get("scan_sigma") for c in cells for r in c]
-                out[(source, method)].append((sigma, bias, abs_bias, float(np.mean(scan)) if scan[0] is not None else np.nan))
+                out[(source, method)].append((sigma, bias, abs_bias,
+                                              float(np.mean(scan)) if scan[0] is not None else np.nan, slope))
     return out
 
 
@@ -71,17 +75,18 @@ def main():
                             "sigma_sd_seeds": v[:, 0].std(ddof=1) if n_seeds > 1 else np.nan,
                             "ratio_to_visible": ratio.mean(),
                             "ratio_sd_seeds": ratio.std(ddof=1) if n_seeds > 1 else np.nan,
-                            "signed_bias": v[:, 1].mean(), "abs_bias": v[:, 2].mean(), "scan_sigma": v[:, 3].mean()})
+                            "signed_bias": v[:, 1].mean(), "abs_bias": v[:, 2].mean(), "scan_sigma": v[:, 3].mean(),
+                            "slope": v[:, 4].mean()})
     with (out / "summary.csv").open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(summary[0]))
         w.writeheader()
         w.writerows(summary)
     print(f"N = {args['chunk']} events per pseudo-dataset, {args['pseudo']} per truth at {args['truths']}, "
           f"{n_seeds} seeds")
-    print(f"{'source':11} {'method':8} {'sigma':>14} {'/visible':>12} {'bias':>7} {'|bias|':>7} {'scan σ':>7}")
+    print(f"{'source':11} {'method':8} {'σ_corr':>14} {'/visible':>12} {'slope':>6} {'bias':>7} {'|bias|':>7} {'scan σ':>7}")
     for e in summary:
         print(f"{e['source']:11} {e['method']:8} {e['sigma']:8.2f}±{e['sigma_sd_seeds']:4.2f} "
-              f"{e['ratio_to_visible']:6.2f}±{e['ratio_sd_seeds']:4.2f} {e['signed_bias']:+7.2f} "
+              f"{e['ratio_to_visible']:6.2f}±{e['ratio_sd_seeds']:4.2f} {e['slope']:6.3f} {e['signed_bias']:+7.2f} "
               f"{e['abs_bias']:7.2f} {e['scan_sigma']:7.2f}")
 
     fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.4), gridspec_kw={"width_ratios": [1.25, 1]})
@@ -94,7 +99,7 @@ def main():
         ref = np.mean([s[0] for s in stats[("visible", method)]])
         axes[0].axhline(ref, color=colour, lw=0.8, ls=":")
     axes[0].set_yscale("log")
-    axes[0].set_ylabel("σ(m̂) over pseudo-datasets (GeV)")
+    axes[0].set_ylabel("σ(m̂) / response slope (GeV)")
     axes[0].set_title("Measurement uncertainty (dotted: visible-only, same method)", fontsize=8)
     axes[1].set_ylabel("|mean m̂ − truth| (GeV)")
     axes[1].set_title("Bias", fontsize=8)
