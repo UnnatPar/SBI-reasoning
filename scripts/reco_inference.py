@@ -18,7 +18,10 @@ other events enters a chunk's reconstruction.
 Reconstructions: noise (random neutrinos independent of the event: a control that must not beat
 visible-only), oracle (true neutrinos), sft, truth_dgpo, cond_sft (mass-conditioned flow at the
 chunk's visible estimate), sbi_dgpo (moment-curve SBI-DGPO, unshifted: the retrained classifier
-absorbs the offset).
+absorbs the offset), sft_ft (control for sbi_dgpo's per-chunk randomness: per chunk, a fresh copy
+of the supervised flow fine-tuned with its own flow-matching objective for the same number of steps,
+batch size and learning rate as sbi_dgpo, on freshly simulated labeled events from the 400/500/600
+templates, so it carries no information about the chunk).
 
     python scripts/reco_inference.py --seed 0      # ~1 h on a T4
 """
@@ -39,11 +42,12 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT.parent))
 from sbi_dgpo import Reward, log, reconstruct, train_models, train_truth_dgpo  # noqa: E402
+from sbi_reasoning.models import train_flow  # noqa: E402
 from sbi_reasoning.moment_curve import MomentCurve, full_features, visible_features  # noqa: E402
 from sbi_reasoning.pipeline import independent_dgpo_seed  # noqa: E402
 from sbi_reasoning.physics import mt2_massless, reconstruct_parent_masses  # noqa: E402
 
-RECONSTRUCTIONS = ["noise", "oracle", "sft", "truth_dgpo", "cond_sft", "sbi_dgpo"]
+RECONSTRUCTIONS = ["noise", "oracle", "sft", "truth_dgpo", "cond_sft", "sbi_dgpo", "sft_ft"]
 HIST_BINS = {"visible": np.arange(0.0, 800.0 + 1e-9, 5.0), "reco": np.arange(0.0, 1200.0 + 1e-9, 5.0)}
 
 
@@ -93,6 +97,22 @@ def run(args):
                      s.target_scaler.transform(s.train["neutrino_target"]), s.dgpo, s.sampling,
                      s.dgpo["iterations"], device, np.random.default_rng([seed, 99]))
     reward = Reward(s.visible_mc.estimate, s.full_mc.estimate)
+    # sft_ft: flow matching at sbi_dgpo's step count, batch size and learning rate
+    ft_batch = int(s.dgpo["batch_size"])
+    ft_config = {"flow_learning_rate": float(s.dgpo["learning_rate"]), "weight_decay": 1e-4,
+                 "batch_size": ft_batch, "flow_epochs": max(1, round(int(s.dgpo["iterations"]) * ft_batch / chunk))}
+
+    def supervised_finetune(key, c):
+        """A fresh copy of the supervised flow, fine-tuned on new labeled template simulation."""
+        stream = 100000 + 100 * key + c
+        sim = [simulate(m, -(-chunk // len(masses)), stream) for m in masses]
+        obs = np.concatenate([d["observables"] for d in sim])
+        nu = np.concatenate([d["neutrino_target"] for d in sim])
+        torch.manual_seed(independent_dgpo_seed(seed * 1000 + key, c))
+        policy = copy.deepcopy(s.flow)
+        train_flow(policy, s.condition_scaler.transform(obs), s.target_scaler.transform(nu), ft_config, device,
+                   np.random.default_rng([seed, 12, key, c]))
+        return policy.eval()
 
     def reconstruct_dataset(name, events, key):
         """Reconstruct `events` chunk by chunk; adaptive methods see one chunk at a time."""
@@ -112,6 +132,8 @@ def run(args):
                 flow = s.flow if name == "sft" else truth_policy
             elif name == "cond_sft":
                 flow, mass = s.cond_flow, s.visible_mc.estimate(part["observables"])
+            elif name == "sft_ft":
+                flow = supervised_finetune(key, c)
             else:
                 flow = s.sbi_dgpo(reward, part, 0.0, independent_dgpo_seed(seed * 1000 + key, c))
             out.append(reconstruct(flow, part["observables"], s.condition_scaler, s.target_scaler, s.sampling,
@@ -149,7 +171,9 @@ def run(args):
     log("visible-only estimators ready")
 
     # inference on each reconstruction, retrained on reconstructed template events
-    for r, name in enumerate(RECONSTRUCTIONS):
+    for r, name in enumerate(RECONSTRUCTIONS):  # r fixes each source's seeds, whichever sources run
+        if name not in args.sources:
+            continue
         nu = np.concatenate([reconstruct_dataset(name, sbi_templates[m], 100 + 10 * r + i)
                              for i, m in enumerate(masses)])
         estimators[(name, "sbi_lin")] = MomentCurve(full_features, masses, 50.0).fit(
@@ -216,6 +240,8 @@ def parse_args(argv=None):
     p.add_argument("--n-hist-template", type=int, default=100000, help="events per histogram template")
     p.add_argument("--hist-step", type=float, default=25.0)
     p.add_argument("--mlp-epochs", type=int, default=20)
+    p.add_argument("--sources", type=lambda v: v.split(","), default=RECONSTRUCTIONS,
+                   help="comma-separated reconstructions to run (visible-only always runs)")
     # training settings, passed through to sbi_dgpo.train_models
     p.add_argument("--n-template", type=int, default=None)
     p.add_argument("--n-real", type=int, default=None)
