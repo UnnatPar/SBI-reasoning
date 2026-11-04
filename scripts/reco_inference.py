@@ -135,7 +135,7 @@ def run(args):
             elif name == "sft_ft":
                 flow = supervised_finetune(key, c)
             else:
-                flow = s.sbi_dgpo(reward, part, 0.0, independent_dgpo_seed(seed * 1000 + key, c))
+                flow = s.sbi_dgpo(reward, part, 0.0, independent_dgpo_seed(seed * 1000 + key + 7919 * args.dgpo_replica, c))
             out.append(reconstruct(flow, part["observables"], s.condition_scaler, s.target_scaler, s.sampling,
                                    noise, device, mass=mass))
         return np.concatenate(out)
@@ -207,10 +207,11 @@ def run(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     result = {"seed": seed, "args": vars(args), "rows": rows, "anchors": closure, "wall_s": time.time() - start}
-    (out / f"reco_inference_s{seed}.json").write_text(json.dumps(result))
-    np.savez_compressed(out / f"reco_inference_raw_s{seed}.npz", **{k: v.astype(np.float32) for k, v in raw.items()})
+    tag = f"s{seed}" + (f"_r{args.dgpo_replica}" if args.dgpo_replica else "")
+    (out / f"reco_inference_{tag}.json").write_text(json.dumps(result))
+    np.savez_compressed(out / f"reco_inference_raw_{tag}.npz", **{k: v.astype(np.float32) for k, v in raw.items()})
     summarize(rows)
-    log(f"wrote {out / f'reco_inference_s{seed}.json'} in {result['wall_s']:.0f} s")
+    log(f"wrote {out / f'reco_inference_{tag}.json'} in {result['wall_s']:.0f} s")
 
 
 def summarize(rows):
@@ -240,6 +241,9 @@ def parse_args(argv=None):
     p.add_argument("--n-hist-template", type=int, default=100000, help="events per histogram template")
     p.add_argument("--hist-step", type=float, default=25.0)
     p.add_argument("--mlp-epochs", type=int, default=20)
+    p.add_argument("--dgpo-replica", type=int, default=0,
+                   help="re-seeds only sbi_dgpo's per-chunk fine-tune (0 = the original seeds); averaging replicas "
+                        "separates fine-tune seed noise from the data-dependent part")
     p.add_argument("--sources", type=lambda v: v.split(","), default=RECONSTRUCTIONS,
                    help="comma-separated reconstructions to run (visible-only always runs)")
     # training settings, passed through to sbi_dgpo.train_models
