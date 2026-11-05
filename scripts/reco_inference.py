@@ -21,7 +21,8 @@ chunk's visible estimate), sbi_dgpo (moment-curve SBI-DGPO, unshifted: the retra
 absorbs the offset), sft_ft (control for sbi_dgpo's per-chunk randomness: per chunk, a fresh copy
 of the supervised flow fine-tuned with its own flow-matching objective for the same number of steps,
 batch size and learning rate as sbi_dgpo, on freshly simulated labeled events from the 400/500/600
-templates, so it carries no information about the chunk).
+templates, so it carries no information about the chunk), score_dgpo (one model, trained once on
+simulation and then fixed: DGPO with a proper-scoring-rule reward, see train_score_dgpo).
 
     python scripts/reco_inference.py --seed 0      # ~1 h on a T4
 """
@@ -37,17 +38,18 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT.parent))
 from sbi_dgpo import Reward, log, reconstruct, train_models, train_truth_dgpo  # noqa: E402
-from sbi_reasoning.models import train_flow  # noqa: E402
+from sbi_reasoning.models import sample_flow, train_flow  # noqa: E402
 from sbi_reasoning.moment_curve import MomentCurve, full_features, visible_features  # noqa: E402
 from sbi_reasoning.pipeline import independent_dgpo_seed  # noqa: E402
 from sbi_reasoning.physics import mt2_massless, reconstruct_parent_masses  # noqa: E402
 
-RECONSTRUCTIONS = ["noise", "oracle", "sft", "truth_dgpo", "cond_sft", "sbi_dgpo", "sft_ft"]
+RECONSTRUCTIONS = ["noise", "oracle", "sft", "truth_dgpo", "cond_sft", "sbi_dgpo", "sft_ft", "score_dgpo"]
 HIST_BINS = {"visible": np.arange(0.0, 800.0 + 1e-9, 5.0), "reco": np.arange(0.0, 1200.0 + 1e-9, 5.0)}
 
 
@@ -86,6 +88,92 @@ class TemplateFit:
         return float(self.scan[np.argmin(nll)]), float(0.5 * (inside.max() - inside.min()))
 
 
+class MassPosterior(torch.nn.Module):
+    """q(m | y): a Gaussian in m whose mean and width are an MLP of y, the per-event reconstructed mass."""
+
+    def __init__(self, hidden=64):
+        super().__init__()
+        self.net = torch.nn.Sequential(torch.nn.Linear(1, hidden), torch.nn.SiLU(), torch.nn.Linear(hidden, hidden),
+                                       torch.nn.SiLU(), torch.nn.Linear(hidden, 2))
+
+    def log_prob(self, y, m):
+        """y, m in GeV, same shape; log density of m (in units of 100 GeV)."""
+        out = self.net(((y - 500.0) / 100.0).clamp(-5.0, 5.0)[..., None])
+        mu, log_s = out[..., 0], out[..., 1].clamp(-6.0, 2.0)
+        return -0.5 * (((m - 500.0) / 100.0 - mu) / log_s.exp()) ** 2 - log_s
+
+
+def mean_mass_torch(obs, nu):
+    """Per-event mean of the two reconstructed lepton+neutrino masses; obs (..., 10), nu (..., 6), GeV."""
+    lep = obs[..., :8].reshape(*obs.shape[:-1], 2, 4)
+    nu = nu.reshape(*nu.shape[:-1], 2, 3)
+    energy = lep[..., 0] + nu.norm(dim=-1)
+    mass2 = energy**2 - ((lep[..., 1:] + nu) ** 2).sum(-1)
+    return mass2.clamp_min(0.0).sqrt().mean(-1)
+
+
+def train_score_dgpo(policy, reference, simulate, condition_scaler, target_scaler, dgpo, sampling, iterations,
+                     device, rng, mass_range=(375.0, 625.0), mass_step=1.0, per_mass=4000, warmup=300):
+    """DGPO on simulation with a proper scoring rule: per event, reward = log q(m_true | y) for each of the K
+    candidate reconstructions, y = mean reconstructed lepton+neutrino mass and q a Gaussian posterior fitted
+    online to the policy's own (y, m) pairs. Maximising E log q(m | y) maximises the mutual information between
+    y and m, which over a smooth mass prior is E[0.5 log I_y(m)] + const (Clarke-Barron): it rewards a sharp
+    AND calibrated 1D variable for the template fit, and cannot be won by a narrow but misplaced peak.
+    Masses are drawn from a continuous grid; truth is used only here, on simulation; the policy is then fixed."""
+    grid = np.arange(mass_range[0], mass_range[1] + 1e-9, mass_step)
+    pool = [simulate(float(m), per_mass, 20) for m in grid]
+    obs_raw = np.concatenate([d["observables"] for d in pool])
+    m_true = np.repeat(grid, per_mass).astype(np.float32)
+    conditions = condition_scaler.transform(obs_raw)
+    t_mean = torch.from_numpy(target_scaler.mean).to(device)
+    t_scale = torch.from_numpy(target_scaler.scale).to(device)
+    reference = copy.deepcopy(reference).to(device).eval().requires_grad_(False)
+    policy.to(device)
+    posterior = MassPosterior().to(device)
+    opt_q = torch.optim.Adam(posterior.parameters(), lr=1e-3)
+    optimizer = torch.optim.AdamW(policy.parameters(), lr=float(dgpo["learning_rate"]))
+    batch, group = int(dgpo["batch_size"]), int(dgpo["group_size"])
+    beta, kl_beta, t_min = float(dgpo["beta"]), float(dgpo["kl_beta"]), float(dgpo["minimum_timestep"])
+    for iteration in range(-warmup, iterations):
+        index = rng.integers(0, len(conditions), size=batch)
+        condition = torch.from_numpy(conditions[index]).to(device).repeat(group, 1)
+        obs = torch.from_numpy(obs_raw[index]).to(device)
+        m = torch.from_numpy(m_true[index]).to(device)
+        with torch.no_grad():
+            candidates = sample_flow(policy, condition, int(sampling["ode_steps"]),
+                                     float(sampling["output_clip_sigma"])).view(group, batch, -1)
+            y = mean_mass_torch(obs[None].expand(group, -1, -1), candidates * t_scale + t_mean)
+        q_loss = -posterior.log_prob(y, m[None].expand_as(y)).mean()  # q tracks the current policy
+        opt_q.zero_grad(set_to_none=True)
+        q_loss.backward()
+        opt_q.step()
+        if iteration < 0:
+            continue
+        with torch.no_grad():
+            reward = posterior.log_prob(y, m[None].expand_as(y))
+            advantage = ((reward - reward.mean(0)) / (reward.std(0, unbiased=False) + 1e-6)).clamp(-3.0, 3.0)
+        policy.train()
+        flat = candidates.reshape(group * batch, -1)
+        t = (t_min + (1.0 - t_min) * torch.rand((batch, 1), device=device)).repeat(group, 1)
+        noise = torch.randn((batch, flat.shape[1]), device=device).repeat(group, 1)
+        noisy = (1.0 - t) * flat + t * noise
+        velocity = policy(noisy, t, condition)
+        with torch.no_grad():
+            reference_velocity = reference(noisy, t, condition)
+        loss_model = ((velocity - (noise - flat)) ** 2).mean(1).view(group, batch)
+        loss_reference = ((reference_velocity - (noise - flat)) ** 2).mean(1).view(group, batch)
+        preference = -F.logsigmoid(-beta * (advantage * (loss_model - loss_reference)).mean(0)).mean()
+        loss = preference + kl_beta * F.mse_loss(velocity, reference_velocity)
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(policy.parameters(), float(dgpo["gradient_clip"]))
+        optimizer.step()
+        if iteration % 200 == 0 or iteration == iterations - 1:
+            log(f"score-dgpo {iteration + 1}/{iterations} E log q(m|y)={float(reward.mean()):.4f} "
+                f"(q loss {float(q_loss):.4f})")
+    return policy.eval()
+
+
 def run(args):
     start = time.time()
     s = train_models(args)
@@ -97,6 +185,11 @@ def run(args):
                      s.target_scaler.transform(s.train["neutrino_target"]), s.dgpo, s.sampling,
                      s.dgpo["iterations"], device, np.random.default_rng([seed, 99]))
     reward = Reward(s.visible_mc.estimate, s.full_mc.estimate)
+    score_policy = None
+    if "score_dgpo" in args.sources:
+        score_policy = train_score_dgpo(copy.deepcopy(s.flow), s.flow, simulate, s.condition_scaler, s.target_scaler,
+                                        s.dgpo, s.sampling, args.score_iterations, device,
+                                        np.random.default_rng([seed, 21]), per_mass=args.score_per_mass)
     # sft_ft: flow matching at sbi_dgpo's step count, batch size and learning rate
     ft_batch = int(s.dgpo["batch_size"])
     ft_config = {"flow_learning_rate": float(s.dgpo["learning_rate"]), "weight_decay": 1e-4,
@@ -128,8 +221,8 @@ def run(args):
             part = {k: v[c * chunk:(c + 1) * chunk] for k, v in events.items()}
             noise = np.random.default_rng([seed, 10, key, c]).standard_normal((chunk, 6)).astype(np.float32)
             mass = None
-            if name in ("sft", "truth_dgpo"):
-                flow = s.flow if name == "sft" else truth_policy
+            if name in ("sft", "truth_dgpo", "score_dgpo"):
+                flow = {"sft": s.flow, "truth_dgpo": truth_policy, "score_dgpo": score_policy}[name]
             elif name == "cond_sft":
                 flow, mass = s.cond_flow, s.visible_mc.estimate(part["observables"])
             elif name == "sft_ft":
@@ -241,6 +334,8 @@ def parse_args(argv=None):
     p.add_argument("--n-hist-template", type=int, default=100000, help="events per histogram template")
     p.add_argument("--hist-step", type=float, default=25.0)
     p.add_argument("--mlp-epochs", type=int, default=20)
+    p.add_argument("--score-iterations", type=int, default=4000, help="score_dgpo policy updates")
+    p.add_argument("--score-per-mass", type=int, default=4000, help="score_dgpo simulation per 1 GeV mass step")
     p.add_argument("--dgpo-replica", type=int, default=0,
                    help="re-seeds only sbi_dgpo's per-chunk fine-tune (0 = the original seeds); averaging replicas "
                         "separates fine-tune seed noise from the data-dependent part")

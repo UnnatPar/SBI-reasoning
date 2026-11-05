@@ -1,6 +1,10 @@
 """How much of SBI-DGPO's extra mass spread is fine-tune seed noise, with confidence intervals.
 
-    python scripts/dgpo_noise_decomposition.py outputs/reco_inference_ft
+    python scripts/dgpo_noise_decomposition.py outputs/reco_inference_ft [seeds, default 0]
+
+With several simulation seeds, each seed is analysed separately and the across-seed mean is reported with
+a t interval over seeds: that interval includes the template, classifier-retraining and simulation variation
+that the per-seed bootstrap cannot see.
 
 Inputs: reco_inference_s0.json (visible, sft, sft_ft, sbi_dgpo replica 0) and reco_inference_s0_r{1,2,3}.json
 (sbi_dgpo re-run with only the per-chunk fine-tune seed changed). Same test chunks in every file.
@@ -69,11 +73,31 @@ def stats(vis, sft, sft_ft, dgpo):
 
 def main():
     src = Path(sys.argv[1])
-    base = json.loads((src / "reco_inference_s0.json").read_text())["rows"]
-    reps = [base] + [json.loads((src / f"reco_inference_s0_r{r}.json").read_text())["rows"] for r in (1, 2, 3)]
+    seeds = [int(x) for x in sys.argv[2].split(",")] if len(sys.argv) > 2 else [0]
+    per_seed = {sd: analyse(src, sd) for sd in seeds}
+    out = {"per_seed": per_seed}
+    if len(seeds) > 1:
+        from scipy import stats as st
+        out["across_seeds"] = {}
+        print(f"\nacross seeds {seeds}: mean [95% t interval over seeds]")
+        for m in METHODS:
+            out["across_seeds"][m] = {}
+            print(f"\n{m}")
+            for k in per_seed[seeds[0]][m]:
+                v = np.array([per_seed[sd][m][k][0] for sd in seeds])
+                h = st.t.ppf(0.975, len(v) - 1) * v.std(ddof=1) / np.sqrt(len(v))
+                out["across_seeds"][m][k] = (v.mean(), v.mean() - h, v.mean() + h, v.tolist())
+                print(f"  {k:22} {v.mean():7.3f}   [{v.mean() - h:7.3f}, {v.mean() + h:7.3f}]   per seed {np.round(v, 3).tolist()}")
+    (src / "noise_decomposition.json").write_text(json.dumps(out, indent=1))
+
+
+def analyse(src, seed):
+    base = json.loads((src / f"reco_inference_s{seed}.json").read_text())["rows"]
+    reps = [base] + [json.loads((src / f"reco_inference_s{seed}_r{r}.json").read_text())["rows"] for r in (1, 2, 3)]
     n = max(r["chunk"] for r in base) + 1
-    rng = np.random.default_rng(0)
+    rng = np.random.default_rng(seed)
     result = {}
+    print(f"\n===== simulation seed {seed}: value [95% bootstrap over test chunks]")
     for m in METHODS:
         vis, sft, sft_ft = (table(base, s, m, n) for s in ("visible", "sft", "sft_ft"))
         dgpo = np.stack([table(r, "sbi_dgpo", m, n) for r in reps])
@@ -87,7 +111,7 @@ def main():
         print(f"\n{m}")
         for k, (v, lo, hi) in result[m].items():
             print(f"  {k:22} {v:7.3f}   [{lo:7.3f}, {hi:7.3f}]")
-    (src / "noise_decomposition.json").write_text(json.dumps(result, indent=1))
+    return result
 
 
 if __name__ == "__main__":
