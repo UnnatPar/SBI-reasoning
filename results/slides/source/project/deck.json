@@ -9,25 +9,24 @@
  "order": [
   "cover",
   "summary",
-  "setup",
   "methods",
-  "losses",
+  "flow",
+  "moment",
+  "sbireward",
   "scoring",
   "metrics",
+  "floor",
   "tvis",
   "treco",
   "likelihood",
   "fits",
   "scans",
-  "sbi",
   "massdist",
   "estimates",
   "response",
   "coverage",
   "table",
   "noise",
-  "floor",
-  "score",
   "takeaways",
   "next"
  ],
@@ -39,10 +38,10 @@
   },
   "s2": {
    "description": "Methods, rewards and metrics",
-   "start": "setup"
+   "start": "methods"
   },
   "s3": {
-   "description": "Template fitting and SBI inference",
+   "description": "Template fitting and statistical inference",
    "start": "tvis"
   },
   "s4": {
@@ -66,10 +65,6 @@
   "inter": {
    "family": "Inter",
    "href": "https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap"
-  },
-  "jetbrains-mono": {
-   "family": "JetBrains Mono",
-   "href": "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap"
   }
  },
  "designSystems": []

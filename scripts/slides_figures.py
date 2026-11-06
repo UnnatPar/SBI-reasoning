@@ -74,26 +74,39 @@ scans = json.loads((OUT / "slides_scans.json").read_text())
 raw = np.load(O / "reco_inference/reco_inference_raw_s0.npz")
 raw_sc = np.load(O / "reco_score/reco_inference_raw_s0.npz")
 
-# 1. headline: sigma per source x method, with floor
-src_order = ["visible", "noise", "sft", "truth_dgpo", "cond_sft", "sbi_dgpo", "score_dgpo"]
-fig, ax = plt.subplots(figsize=(12.8, 6.4))
-y = np.arange(len(src_order))[::-1]
-for (m, lab), dy, mk, c in zip(METHOD.items(), (-0.22, 0, 0.22), ("o", "s", "^"), ("#2a78d6", "#eb6834", "#1baf7a")):
-    vals = []
-    for s in src_order:
-        rr = SC if s == "score_dgpo" else V2
-        vals.append([sigma_corr(table(r, s, m))[0] for r in rr])
-    vals = np.array(vals)
-    ax.errorbar(vals.mean(1), y + dy, xerr=vals.std(1, ddof=1), fmt=mk, color=c, ms=9, capsize=0, label=lab, lw=1.5)
-ax.axvspan(0.0, 0.337, color="#d9d6f5", alpha=0.6, lw=0)
-ax.text(0.215, y[0] + 0.45, "best possible\n(ME floor)", color="#4b3fb0", fontsize=12, va="top")
-ax.set_xscale("log")
-ax.set_xlim(0.2, 40)
-ax.set_yticks(y, [NAME[s] for s in src_order])
-ax.set_xlabel("σ of the mass estimate, slope-corrected (GeV, log scale)  ·  mean ± sd over 3 seeds")
-ax.legend(loc="upper right", ncol=3)
-ax.grid(axis="y", visible=False)
-save(fig, "fig_headline")
+# 1. headline: one panel per inference method, linear axis, bars per reconstruction
+src_order = ["visible", "noise", "sft", "truth_dgpo", "cond_sft", "sbi_dgpo", "score_dgpo", "oracle"]
+ROW = {"visible": "Visible only (no ν)", "noise": "Random ν (control)", "sft": "Supervised flow",
+       "truth_dgpo": "Truth-reward DGPO", "cond_sft": "Mass-conditioned flow", "sbi_dgpo": "SBI-DGPO",
+       "score_dgpo": "Scoring-rule DGPO", "oracle": "True ν (oracle)"}
+PANEL = {"sbi_lin": "SBI, linear classifier", "sbi_mlp": "SBI, MLP classifier", "hist": "Template fit"}
+XMAX = 3.0
+fig, axes = plt.subplots(1, 3, figsize=(12.8, 6.2), sharey=True)
+yy = np.arange(len(src_order))[::-1]
+for ax, m in zip(axes, PANEL):
+    vals = np.array([[sigma_corr(table(r, s, m))[0] for r in (SC if s == "score_dgpo" else V2)] for s in src_order])
+    mean, sd = vals.mean(1), vals.std(1, ddof=1)
+    ax.axvspan(0.31, 0.36, color="#d9d6f5", lw=0)
+    ax.barh(yy, np.minimum(mean, XMAX), xerr=np.where(mean < XMAX, sd, 0), color=[COL[s] for s in src_order],
+            height=0.62, error_kw={"lw": 1.2, "ecolor": INK})
+    ax.axvline(mean[0], color=INK, lw=1.4, ls=(0, (4, 3)))
+    for y_, v, s_ in zip(yy, mean, sd):
+        if v >= XMAX:
+            ax.text(XMAX - 0.05, y_, f"{v:.1f} (off scale) →", va="center", ha="right", fontsize=12.5, color="#ffffff",
+                    fontweight="bold")
+        else:
+            ax.text(v + s_ + 0.05, y_, f"{v:.2f}", va="center", fontsize=13, color=INK)
+    ax.set_xlim(0, XMAX)
+    ax.set_title(PANEL[m], loc="left", fontsize=16, fontweight="bold")
+    ax.set_xlabel("σ of fitted mass (GeV)")
+    ax.grid(axis="y", visible=False)
+axes[0].set_yticks(yy, [ROW[s] for s in src_order], fontsize=14)
+fig.text(0.5, 0.01, "Dashed line = visible-only σ for that inference method.   Purple band = best possible σ (0.31–0.36 GeV).\n"
+         "Bars = mean over 3 seeds; error bars = sd over seeds.", ha="center", fontsize=12.5, color=MUTED)
+fig.tight_layout(rect=(0, 0.07, 1, 1))
+fig.savefig(OUT / "fig_headline.png", dpi=150)
+plt.close(fig)
+print("fig_headline")
 
 # 2. ratio heatmap-style table data (sigma / visible) kept as json for an HTML table
 ratio = {}
@@ -105,23 +118,26 @@ for s in src_order + ["oracle"]:
         ratio[f"{s}/{m}"] = (float(np.mean(ss)), float(np.mean(vs)))
 (OUT / "ratio_table.json").write_text(json.dumps(ratio, indent=1))
 
-# 3. visible templates (MT2), sequential by mass
+# 3. visible templates (MT2): highlight 400/500/600 and the endpoint
 sv = scans["sources"]["visible"]
 cen = np.array(sv["centers"])
 cmap = plt.get_cmap("Blues")
-fig, ax = plt.subplots(figsize=(12.8, 6.0))
+fig, ax = plt.subplots(figsize=(12.8, 5.9))
 for i, m in enumerate(scans["grid"]):
     h = np.array(sv["raw_hists"][f"{m:g}"], float)
-    ax.step(cen, h / h.sum() / 5.0, where="mid", color=cmap(0.3 + 0.7 * i / 8), lw=2)
-    k = np.argmax(h)
-ax.set_xlim(0, 700)
-ax.set_xlabel("mT2 (GeV)")
-ax.set_ylabel("events / GeV (normalised)")
-sm = plt.cm.ScalarMappable(cmap=matplotlib.colors.LinearSegmentedColormap.from_list("b", [cmap(0.3), cmap(1.0)]),
-                           norm=plt.Normalize(400, 600))
-cb = fig.colorbar(sm, ax=ax, pad=0.01)
-cb.set_label("template mass (GeV)")
-ax.set_title("Visible-only templates: mT2 at 9 masses, 100k events each (5 GeV bins)", loc="left")
+    hl = m in (400.0, 500.0, 600.0)
+    ax.step(cen, h / h.sum() / 5.0, where="mid", color=cmap(0.35 + 0.65 * i / 8), lw=2.6 if hl else 1.0,
+            alpha=1.0 if hl else 0.45)
+    if hl:
+        ax.axvline(m, color=cmap(0.35 + 0.65 * i / 8), lw=1.2, ls=":")
+        ax.text(m + 4, 0.0038, f"m = {m:g} GeV", color=cmap(0.35 + 0.65 * i / 8), fontsize=14, fontweight="bold", rotation=90,
+                va="bottom")
+ax.annotate("each curve ends\nat its parent\nmass: the fit\nmeasures where\nthis edge sits", xy=(603, 0.00015), xytext=(625, 0.0022),
+            fontsize=14, color=INK, arrowprops={"arrowstyle": "->", "color": INK, "lw": 1.3})
+ax.set_xlim(0, 760)
+ax.set_ylim(0, 0.0056)
+ax.set_xlabel("mT2 of the event (GeV)")
+ax.set_ylabel("fraction of events per GeV")
 save(fig, "fig_templates_visible")
 
 # 4. reconstructed-mass templates, small multiples
@@ -145,17 +161,21 @@ axes[0, 0].set_ylabel("events / GeV")
 axes[1, 0].set_ylabel("events / GeV")
 save(fig, "fig_templates_reco")
 
-# 5. morphing illustration (visible)
+# 5. morphing illustration (visible), zoomed on the edge
 fig, ax = plt.subplots(figsize=(12.8, 5.6))
-for m, c, lab in ((425.0, cmap(0.45), "template 425 (simulated)"), (450.0, cmap(0.95), "template 450 (simulated)")):
+for m, c, lab in ((425.0, cmap(0.5), "simulated template, m = 425 GeV"), (450.0, cmap(0.95), "simulated template, m = 450 GeV")):
     h = np.array(sv["raw_hists"][f"{m:g}"], float)
-    ax.step(cen, h / h.sum() / 5.0, where="mid", color=c, lw=2, label=lab)
+    ax.step(cen, h / h.sum() / 5.0, where="mid", color=c, lw=2.2, label=lab)
 mor = np.array(sv["templates"]["437.5"])
-ax.plot(cen, mor / 5.0, color="#eb6834", lw=2.5, ls="--", label="437.5, morphed + 1.25 GeV kernel")
-ax.set_xlim(150, 520)
-ax.set_xlabel("mT2 (GeV)")
-ax.set_ylabel("events / GeV (normalised)")
-ax.legend(loc="upper left")
+ax.plot(cen, mor / 5.0, color="#eb6834", lw=3, ls="--", label="interpolated template, m = 437.5 GeV (never simulated)")
+ax.annotate("", xy=(436, 0.00022), xytext=(424, 0.00022), arrowprops={"arrowstyle": "->", "color": "#eb6834", "lw": 2})
+ax.annotate("", xy=(439, 0.00022), xytext=(451, 0.00022), arrowprops={"arrowstyle": "->", "color": "#eb6834", "lw": 2})
+ax.text(452, 0.0012, "the edge of the interpolated\ntemplate sits halfway between\nthe two simulated edges", ha="left", fontsize=13, color="#eb6834")
+ax.set_xlim(300, 480)
+ax.set_ylim(0, 0.0045)
+ax.set_xlabel("mT2 of the event (GeV)")
+ax.set_ylabel("fraction of events per GeV")
+ax.legend(loc="upper left", fontsize=13)
 save(fig, "fig_morphing")
 
 # 6. example fits at 487.5, chunk 0
@@ -244,7 +264,7 @@ axes[0].barh(yy, shown, color=[COL[s] for s in srcs], height=0.6)
 axes[0].axvline(1, color=INK, lw=1.5, ls="--")
 axes[0].set_xscale("log")
 axes[0].set_yticks(yy, [NAME[s] for s in srcs])
-axes[0].set_xlabel("sd of pull = (m̂ − truth) / scan σ   (1 = calibrated)")
+axes[0].set_xlabel("standard deviation of the pull   (1 = honest uncertainty)")
 axes[0].set_xlim(0.5, 60)
 for yv, v, sh in zip(yy, pull_sd, shown):
     axes[0].text(sh * 1.08, yv, f"{v:.1f}" if v < 30 else "> 30 (scan σ ≈ 0)", va="center", fontsize=13)
@@ -326,12 +346,12 @@ for m, c in (("sbi_mlp", "#eb6834"), ("sbi_lin", "#2a78d6")):
     kk = np.linspace(1, 12, 100)
     vseed = nd[m]["seed_sd"][0] ** 2
     vdata = nd[m]["sigma_inf"][0] ** 2
-    ax.plot(kk, np.sqrt(vdata + vseed / kk) / vis, color=c, lw=2, label=f"{METHOD[m]}: √(V_data + V_seed/K)")
+    ax.plot(kk, np.sqrt(vdata + vseed / kk) / vis, color=c, lw=2, label=METHOD[m] + r": model $\sqrt{V_{\rm data}+\frac{V_{\rm seed}}{K}}$")
     ax.axhline(nd[m]["sigma_inf"][0] / vis, color=c, lw=1, ls=":")
 ax.axhline(1, color=INK, lw=1.5, ls="--")
 ax.text(11.8, 1.02, "visible only", ha="right", fontsize=12)
 ax.set_xlabel("K = SBI-DGPO fine-tunes averaged per dataset")
-ax.set_ylabel("σ / σ(visible only)")
+ax.set_ylabel("σ relative to visible only")
 ax.legend(loc="upper right", fontsize=11.5)
 ax.set_ylim(0.8, 2.1)
 ax = axes[1]
@@ -344,7 +364,7 @@ for j, (m, c) in enumerate((("sbi_mlp", "#eb6834"), ("sbi_lin", "#2a78d6"))):
                 color=INK, capsize=4, lw=1.5)
 ax.axhline(1, color=INK, lw=1.5, ls="--")
 ax.set_xticks(range(3), labels)
-ax.set_ylabel("σ / σ(visible only), 95% interval")
+ax.set_ylabel("σ relative to visible only (95% interval)")
 ax.legend(loc="upper left")
 ax.grid(axis="x", visible=False)
 save(fig, "fig_noise")
