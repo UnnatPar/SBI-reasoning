@@ -1,6 +1,6 @@
 import json, html
 from pathlib import Path
-ROOT = Path("/private/tmp/claude-501/-Users-Unnat-UW/3013f5c3-097c-41cf-b667-eacd29682af7/scratchpad/deck")
+ROOT = Path(__file__).resolve().parents[1] / "results/slides/source"
 S = ROOT / "project/slides"
 IMG = {"headline": "c64feef1fc5170aa3db799d7047c1261", "tvis": "4d78b13f5c6a37489030e0d334105e62",
        "treco": "deec46ad5c501099685541ca934e6d46", "morph": "9ab850c58809a8689a50f89c000b3d48",

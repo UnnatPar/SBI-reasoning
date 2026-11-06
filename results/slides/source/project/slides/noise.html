@@ -1,0 +1,8 @@
+<section id="noise" data-transition="fade" style="background:#fbfbf8;color:#1a1a19;font-family:Inter, Arial, sans-serif;padding:88px 128px 120px;display:flex;flex-direction:column;gap:16px">
+<div style="display:flex;flex-direction:column;gap:6px"><p style="font-family:'Space Grotesk', Arial, sans-serif;font-size:26px;font-weight:600;color:#2a78d6;letter-spacing:2px;text-transform:uppercase">Results · SBI-DGPO</p>
+<h2 style="font-family:'Space Grotesk', Arial, sans-serif;font-size:56px;font-weight:600;line-height:1.1;color:#1a1a19">SBI-DGPO’s extra spread is fine-tune seed noise</h2></div>
+<p style="font-size:30px;line-height:1.3;color:#3d3c38">Averaging K fine-tunes per dataset follows √(V_data + V_seed/K). With the noise removed (K → ∞) SBI-DGPO sits at visible-only: 1.07× [0.92, 1.23] for the MLP.</p>
+<img src="/_blob/f6cb42d55ef7aa24159eb8201d8bdb19" alt="Sigma ratio versus number of averaged fine-tunes with model curves, and bars comparing supervised fine-tune, SBI-DGPO single seed and infinite-seed limit" style="width:1664px;height:640px;object-fit:contain">
+<p style="position:absolute;left:128px;bottom:44px;width:1664px;font-size:24px;color:#6b6a64">SBI-DGPO mass inference · Nov 2026<span style="color:#6b6a64"> · 19</span></p>
+<aside>Seed share of the excess variance: 105% [88, 122] (MLP). The supervised fine-tune control has the same per-dataset randomness and gives 0.996 [0.95, 1.04], so the noise is specific to the SBI reward, not to per-dataset fine-tuning. 3 simulation seeds x 4 fine-tune seeds; t intervals over seeds.</aside>
+</section>
