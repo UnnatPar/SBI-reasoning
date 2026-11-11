@@ -50,6 +50,7 @@ from sbi_reasoning.pipeline import independent_dgpo_seed  # noqa: E402
 from sbi_reasoning.physics import mt2_massless, reconstruct_parent_masses  # noqa: E402
 
 RECONSTRUCTIONS = ["noise", "oracle", "sft", "truth_dgpo", "cond_sft", "sbi_dgpo", "sft_ft", "score_dgpo"]
+ADAPTIVE = {"cond_sft", "sbi_dgpo", "sft_ft"}  # reconstructions adapted per pseudo-dataset chunk
 HIST_BINS = {"visible": np.arange(0.0, 800.0 + 1e-9, 5.0), "reco": np.arange(0.0, 1200.0 + 1e-9, 5.0)}
 
 
@@ -210,16 +211,17 @@ def run(args):
     def reconstruct_dataset(name, events, key):
         """Reconstruct `events` chunk by chunk; adaptive methods see one chunk at a time."""
         obs, n = events["observables"], len(events["observables"])
-        assert n % chunk == 0, (n, chunk)
+        size = chunk if n % chunk == 0 else n  # fixed flows: chunking is irrelevant, so one chunk of n is fine
+        assert size == chunk or name not in ADAPTIVE, (name, n, chunk)
         if name == "oracle":
             return events["neutrino_target"]
         if name == "noise":
             z = np.random.default_rng([seed, 11, key]).standard_normal((n, 6)).astype(np.float32)
             return s.target_scaler.inverse(z)
         out = []
-        for c in range(n // chunk):
-            part = {k: v[c * chunk:(c + 1) * chunk] for k, v in events.items()}
-            noise = np.random.default_rng([seed, 10, key, c]).standard_normal((chunk, 6)).astype(np.float32)
+        for c in range(n // size):
+            part = {k: v[c * size:(c + 1) * size] for k, v in events.items()}
+            noise = np.random.default_rng([seed, 10, key, c]).standard_normal((size, 6)).astype(np.float32)
             mass = None
             if name in ("sft", "truth_dgpo", "score_dgpo"):
                 flow = {"sft": s.flow, "truth_dgpo": truth_policy, "score_dgpo": score_policy}[name]
@@ -239,28 +241,43 @@ def run(args):
     mt2 = lambda obs: mt2_massless(obs, device=str(device))  # noqa: E731
     grid = [float(m) for m in np.arange(400.0, 600.0 + 1e-9, args.hist_step)]
     sbi_templates = {m: simulate(m, args.n_sbi_template, 7) for m in masses}
-    hist_templates = {m: simulate(m, args.n_hist_template, 8) for m in grid}
+    hist_templates = {} if args.skip_hist else {m: simulate(m, args.n_hist_template, 8) for m in grid}
     tests = {t: simulate(t, args.pseudo * chunk, 9) for t in args.truths}
     labels = np.concatenate([np.full(args.n_sbi_template, c, dtype=np.int64) for c in range(3)])
     groups = np.arange(len(labels)) // chunk  # one group per adapted chunk: cross-fit by chunk
+    if args.n_sbi_template < args.folds * chunk:  # too few chunks per template to group; only fixed flows allowed
+        assert not ADAPTIVE & set(args.sources), "adaptive sources need >= folds x chunk SBI template events"
+        groups = None
+    early = (dict(max_steps=args.es_max_steps, eval_every=args.es_eval_every, patience=args.es_patience,
+                  val_fraction=0.2) if args.early_stop else None)
     sbi_obs = np.concatenate([sbi_templates[m]["observables"] for m in masses])
-    log(f"simulated SBI templates {args.n_sbi_template}, histogram templates {args.n_hist_template} at "
-        f"{len(grid)} masses, {args.pseudo} x {chunk} test events at {args.truths}")
+    log(f"simulated SBI templates {args.n_sbi_template}, histogram templates "
+        f"{'skipped' if args.skip_hist else f'{args.n_hist_template} at {len(grid)} masses'}, "
+        f"{args.pseudo} x {chunk} test events at {args.truths}")
 
     # visible-only inference
     estimators, fits, test_inputs, closure = {}, {}, {}, {}
     estimators[("visible", "sbi_lin")] = MomentCurve(visible_features, masses, 50.0).fit(
-        (sbi_obs,), labels, args.folds, args.linear_epochs, device, seed + 20, groups)
+        (sbi_obs,), labels, args.folds, args.linear_epochs, device, seed + 20, groups, early)
     estimators[("visible", "sbi_mlp")] = MomentCurve(visible_features, masses, 50.0, s.hidden).fit(
-        (sbi_obs,), labels, args.folds, args.mlp_epochs, device, seed + 21, groups)
+        (sbi_obs,), labels, args.folds, args.mlp_epochs, device, seed + 21, groups, early)
+    if args.visible_raw:
+        raw_obs = lambda o: np.asarray(o, dtype=np.float32)  # noqa: E731
+        estimators[("visible_raw", "sbi_lin")] = MomentCurve(raw_obs, masses, 50.0).fit(
+            (sbi_obs,), labels, args.folds, args.linear_epochs, device, seed + 22, groups, early)
+        estimators[("visible_raw", "sbi_mlp")] = MomentCurve(raw_obs, masses, 50.0, s.hidden).fit(
+            (sbi_obs,), labels, args.folds, args.mlp_epochs, device, seed + 23, groups, early)
+        for t, d in tests.items():
+            test_inputs[("visible_raw", t)] = ((d["observables"],), None)
     raw = {}  # the 1D template-fit variables, saved so the fit can be redone offline
     for m, d in hist_templates.items():
         raw[f"visible_template_{m:g}"] = mt2(d["observables"])
-    fits["visible"] = TemplateFit({m: raw[f"visible_template_{m:g}"] for m in grid}, HIST_BINS["visible"],
-                                  device=str(device))
+    if not args.skip_hist:
+        fits["visible"] = TemplateFit({m: raw[f"visible_template_{m:g}"] for m in grid}, HIST_BINS["visible"],
+                                      device=str(device))
     for t, d in tests.items():
         raw[f"visible_test_{t:g}"] = mt2(d["observables"])
-        test_inputs[("visible", t)] = ((d["observables"],), raw[f"visible_test_{t:g}"])
+        test_inputs[("visible", t)] = ((d["observables"],), None if args.skip_hist else raw[f"visible_test_{t:g}"])
     log("visible-only estimators ready")
 
     # inference on each reconstruction, retrained on reconstructed template events
@@ -270,17 +287,18 @@ def run(args):
         nu = np.concatenate([reconstruct_dataset(name, sbi_templates[m], 100 + 10 * r + i)
                              for i, m in enumerate(masses)])
         estimators[(name, "sbi_lin")] = MomentCurve(full_features, masses, 50.0).fit(
-            (sbi_obs, nu), labels, args.folds, args.linear_epochs, device, seed + 30 + r, groups)
+            (sbi_obs, nu), labels, args.folds, args.linear_epochs, device, seed + 30 + r, groups, early)
         estimators[(name, "sbi_mlp")] = MomentCurve(full_features, masses, 50.0, s.hidden).fit(
-            (sbi_obs, nu), labels, args.folds, args.mlp_epochs, device, seed + 40 + r, groups)
+            (sbi_obs, nu), labels, args.folds, args.mlp_epochs, device, seed + 40 + r, groups, early)
         for i, (m, d) in enumerate(hist_templates.items()):
             raw[f"{name}_template_{m:g}"] = mean_mass(d["observables"], reconstruct_dataset(name, d, 300 + 50 * r + i))
-        fits[name] = TemplateFit({m: raw[f"{name}_template_{m:g}"] for m in grid}, HIST_BINS["reco"],
-                                 device=str(device))
+        if not args.skip_hist:
+            fits[name] = TemplateFit({m: raw[f"{name}_template_{m:g}"] for m in grid}, HIST_BINS["reco"],
+                                     device=str(device))
         for i, (t, d) in enumerate(tests.items()):
             nu_t = reconstruct_dataset(name, d, 600 + 50 * r + i)
             raw[f"{name}_test_{t:g}"] = mean_mass(d["observables"], nu_t)
-            test_inputs[(name, t)] = ((d["observables"], nu_t), raw[f"{name}_test_{t:g}"])
+            test_inputs[(name, t)] = ((d["observables"], nu_t), None if args.skip_hist else raw[f"{name}_test_{t:g}"])
         log(f"{name}: estimators trained and test sets reconstructed ({time.time() - start:.0f} s)")
 
     rows = []
@@ -291,6 +309,8 @@ def run(args):
             for method in ("sbi_lin", "sbi_mlp"):
                 rows.append({"seed": seed, "truth": t, "chunk": c, "source": source, "method": method,
                              "estimate": estimators[(source, method)].estimate(*part)})
+            if hist_values is None:
+                continue
             estimate, width = fits[source].fit(hist_values[sl])
             rows.append({"seed": seed, "truth": t, "chunk": c, "source": source, "method": "hist",
                          "estimate": estimate, "scan_sigma": width})
@@ -299,8 +319,10 @@ def run(args):
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    result = {"seed": seed, "args": vars(args), "rows": rows, "anchors": closure, "wall_s": time.time() - start}
-    tag = f"s{seed}" + (f"_r{args.dgpo_replica}" if args.dgpo_replica else "")
+    training = {"/".join(k): getattr(e, "training_info", []) for k, e in estimators.items()}
+    result = {"seed": seed, "args": vars(args), "rows": rows, "anchors": closure, "training": training,
+              "wall_s": time.time() - start}
+    tag = f"s{seed}" + (f"_r{args.dgpo_replica}" if args.dgpo_replica else "") + (f"_n{args.n_sbi_template}" if args.tag_n else "")
     (out / f"reco_inference_{tag}.json").write_text(json.dumps(result))
     np.savez_compressed(out / f"reco_inference_raw_{tag}.npz", **{k: v.astype(np.float32) for k, v in raw.items()})
     summarize(rows)
@@ -314,7 +336,7 @@ def summarize(rows):
         groups[(r["source"], r["method"], r["truth"])].append(r["estimate"])
     print(f"{'source':12} {'method':8} " + "  ".join(f"{'bias/sd @' + format(t, 'g'):>18}"
                                                     for t in sorted({r['truth'] for r in rows})))
-    for source in ["visible"] + RECONSTRUCTIONS:
+    for source in ["visible", "visible_raw"] + RECONSTRUCTIONS:
         for method in ("sbi_lin", "sbi_mlp", "hist"):
             cells = [f"{np.mean(v) - t:+8.2f} / {np.std(v, ddof=1):6.2f}"
                      for (so, me, t), v in sorted(groups.items()) if so == source and me == method]
@@ -349,6 +371,14 @@ def parse_args(argv=None):
     p.add_argument("--dgpo-iterations", type=int, default=None)
     p.add_argument("--linear-epochs", type=int, default=100)
     p.add_argument("--folds", type=int, default=5)
+    # low-statistics study (results/lowstat/DESIGN.md)
+    p.add_argument("--skip-hist", action="store_true", help="no histogram templates or template fits")
+    p.add_argument("--visible-raw", action="store_true", help="add an SBI arm on the 10 raw observables only")
+    p.add_argument("--early-stop", action="store_true", help="train every classifier by early stopping")
+    p.add_argument("--es-max-steps", type=int, default=6000)
+    p.add_argument("--es-eval-every", type=int, default=25)
+    p.add_argument("--es-patience", type=int, default=20)
+    p.add_argument("--tag-n", action="store_true", help="append _n<n_sbi_template> to output names")
     return p.parse_args(argv)
 
 

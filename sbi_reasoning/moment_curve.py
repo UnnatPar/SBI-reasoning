@@ -76,14 +76,54 @@ def full_features(observables: np.ndarray, neutrinos: np.ndarray) -> np.ndarray:
     return np.concatenate([visible_features(observables), extra], axis=1).astype(np.float32)
 
 
-def _fit_linear(x, y, epochs, device, seed, hidden=()):
+def _fit_linear(x, y, epochs, device, seed, hidden=(), early_stop=None, info=None):
     """Multinomial logistic regression (or an MLP, given `hidden`) with the profiler's optimiser
-    settings. Returns (weight, bias) for the linear model and the network itself for an MLP."""
+    settings. Returns (weight, bias) for the linear model and the network itself for an MLP.
+
+    `early_stop` (optional dict: max_steps, eval_every, patience, val_fraction): instead of a fixed number
+    of epochs, hold out a stratified fraction of `x`, train by steps with batch min(2048, n_train // 4),
+    evaluate validation cross-entropy every `eval_every` steps, stop after `patience` evaluations without
+    improvement and restore the best weights. Used to compare training-set sizes fairly: fixed epochs
+    would give a 1k-event set ~100x fewer optimiser steps than a 100k one."""
     torch.manual_seed(seed)
     generator = torch.Generator().manual_seed(seed)
     model = DenseNetwork(x.shape[1], 3, list(hidden)).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=1e-4)
     xt, yt = torch.from_numpy(x).to(device), torch.from_numpy(y).to(device)
+    if early_stop is not None:
+        rng = np.random.default_rng([seed, 31])
+        val = np.concatenate([rng.permutation(np.flatnonzero(y == c))[: max(1, int(early_stop["val_fraction"] * np.sum(y == c)))]
+                              for c in range(3)])
+        mask = np.ones(len(y), dtype=bool)
+        mask[val] = False
+        xv, yv = xt[torch.from_numpy(val).to(device)], yt[torch.from_numpy(val).to(device)]
+        xtr, ytr = xt[torch.from_numpy(mask).to(device)], yt[torch.from_numpy(mask).to(device)]
+        batch = int(min(2048, max(32, len(xtr) // 4)))
+        best, best_state, bad, step = float("inf"), None, 0, 0
+        while step < early_stop["max_steps"] and bad < early_stop["patience"]:
+            order = torch.randperm(len(xtr), generator=generator).to(device)
+            for start in range(0, len(xtr) - batch + 1, batch):
+                index = order[start : start + batch]
+                loss = F.cross_entropy(model(xtr[index]), ytr[index])
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                optimizer.step()
+                step += 1
+                if step % early_stop["eval_every"] == 0:
+                    with torch.no_grad():
+                        v = float(F.cross_entropy(model(xv), yv))
+                    if v < best - 1e-5:
+                        best, bad = v, 0
+                        best_state = {k: t.detach().clone() for k, t in model.state_dict().items()}
+                    else:
+                        bad += 1
+                if step >= early_stop["max_steps"] or bad >= early_stop["patience"]:
+                    break
+        if best_state is not None:
+            model.load_state_dict(best_state)
+        if info is not None:
+            info.append({"steps": step, "best_val_ce": best, "batch": batch})
+        epochs = 0
     for _ in range(epochs):
         order = torch.randperm(len(xt), generator=generator).to(device)
         for start in range(0, len(xt), 2048):
@@ -134,7 +174,8 @@ class MomentCurve:
             logits = scaler.transform(phi).astype(np.float64) @ weight.T + bias
         return np.stack([logits[:, 1] - logits[:, 0], logits[:, 2] - logits[:, 1]], axis=1)
 
-    def fit(self, inputs, labels, folds=5, epochs=100, device=torch.device("cpu"), seed=0, groups=None):
+    def fit(self, inputs, labels, folds=5, epochs=100, device=torch.device("cpu"), seed=0, groups=None,
+            early_stop=None):
         """`inputs`: tuple of arrays passed to `featurize`; `labels`: template index 0/1/2.
         `groups` (optional): events sharing a group are kept in one fold, e.g. events whose
         reconstruction was adapted together, so the held-out anchors see no shared adaptation."""
@@ -151,10 +192,12 @@ class MomentCurve:
                 fold_of = dict(zip(unique.tolist(), (np.arange(len(unique)) % folds).tolist()))
                 fold_id[members] = [fold_of[g] for g in groups[members].tolist()]
         held_out = np.zeros((len(labels), 2))
+        self.training_info = []
         for k in range(folds):
             train = fold_id != k
             scaler = Standardizer.fit(phi[train])
-            fitted = _fit_linear(scaler.transform(phi[train]), labels[train], epochs, device, seed * 100 + k, self.hidden)
+            fitted = _fit_linear(scaler.transform(phi[train]), labels[train], epochs, device, seed * 100 + k, self.hidden,
+                                 early_stop, self.training_info)
             self.folds.append((scaler, fitted) if self.hidden else (scaler, *fitted))
             held_out[~train] = self._diffs(phi[~train], self.folds[-1])
         self.anchors = np.array([held_out[labels == c].mean(0) for c in range(3)])
