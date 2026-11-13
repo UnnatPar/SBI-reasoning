@@ -91,13 +91,17 @@ def _fit_linear(x, y, epochs, device, seed, hidden=(), early_stop=None, info=Non
     optimizer = torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=1e-4)
     xt, yt = torch.from_numpy(x).to(device), torch.from_numpy(y).to(device)
     if early_stop is not None:
-        rng = np.random.default_rng([seed, 31])
-        val = np.concatenate([rng.permutation(np.flatnonzero(y == c))[: max(1, int(early_stop["val_fraction"] * np.sum(y == c)))]
-                              for c in range(3)])
-        mask = np.ones(len(y), dtype=bool)
-        mask[val] = False
-        xv, yv = xt[torch.from_numpy(val).to(device)], yt[torch.from_numpy(val).to(device)]
-        xtr, ytr = xt[torch.from_numpy(mask).to(device)], yt[torch.from_numpy(mask).to(device)]
+        if "val" in early_stop:  # fixed external validation set (already scaled), all of x is training
+            xv, yv = (torch.from_numpy(a).to(device) for a in early_stop["val"])
+            xtr, ytr = xt, yt
+        else:
+            rng = np.random.default_rng([seed, 31])
+            val = np.concatenate([rng.permutation(np.flatnonzero(y == c))[: max(1, int(early_stop["val_fraction"] * np.sum(y == c)))]
+                                  for c in range(3)])
+            mask = np.ones(len(y), dtype=bool)
+            mask[val] = False
+            xv, yv = xt[torch.from_numpy(val).to(device)], yt[torch.from_numpy(val).to(device)]
+            xtr, ytr = xt[torch.from_numpy(mask).to(device)], yt[torch.from_numpy(mask).to(device)]
         batch = int(min(2048, max(32, len(xtr) // 4)))
         best, best_state, bad, step = float("inf"), None, 0, 0
         while step < early_stop["max_steps"] and bad < early_stop["patience"]:
@@ -203,6 +207,25 @@ class MomentCurve:
         self.anchors = np.array([held_out[labels == c].mean(0) for c in range(3)])
         if not np.all(np.isfinite(self.anchors)):
             raise RuntimeError(f"non-finite moment-curve anchors: {self.anchors}")
+        self.curve = np.stack(
+            [np.polyval(np.polyfit(self.masses, self.anchors[:, j], 2), self.window) for j in range(2)], axis=1
+        )
+        return self
+
+    def fit_fixed(self, inputs, labels, es_inputs, es_labels, anchor_inputs, anchor_labels, device=torch.device("cpu"),
+                  seed=0, max_steps=6000, eval_every=25, patience=20):
+        """One classifier on all of `inputs` (no cross-fitting), early-stopped on a fixed validation set, with the
+        curve anchors measured on a second fixed set. Both sets are independent of the training events, so a scan
+        over training-set size changes only the training data."""
+        phi = self.featurize(*inputs)
+        scaler = Standardizer.fit(phi)
+        self.training_info = []
+        early = dict(max_steps=max_steps, eval_every=eval_every, patience=patience,
+                     val=(scaler.transform(self.featurize(*es_inputs)).astype(np.float32), es_labels))
+        fitted = _fit_linear(scaler.transform(phi), labels, 0, device, seed, self.hidden, early, self.training_info)
+        self.folds = [(scaler, fitted) if self.hidden else (scaler, *fitted)]
+        held = self._diffs(self.featurize(*anchor_inputs), self.folds[0])
+        self.anchors = np.array([held[anchor_labels == c].mean(0) for c in range(3)])
         self.curve = np.stack(
             [np.polyval(np.polyfit(self.masses, self.anchors[:, j], 2), self.window) for j in range(2)], axis=1
         )
