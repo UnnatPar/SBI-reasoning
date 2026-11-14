@@ -75,6 +75,26 @@ def run(args):
             for c in range(PSEUDO):
                 rows.append({"truth": t, "chunk": c, "method": method,
                              "estimate": mc.estimate(obs[c * CHUNK:(c + 1) * CHUNK])})
+        if args.scaled:
+            # energy-scaling prior: E_m[u] between templates from the anchor events of the two neighbouring templates,
+            # every GeV-valued observable multiplied by m / m_k, blended linearly in m; exact at the templates
+            grid = np.arange(masses[0] - 50.0, masses[-1] + 50.0 + 1e-9, 5.0)
+            per = {k: anchor[c * N_ANCHOR:(c + 1) * N_ANCHOR] for c, k in enumerate(masses)}
+            u_of = lambda k, m: mc.statistic(per[k] * (m / k))  # noqa: E731
+            curve = []
+            for m in grid:
+                lo = max([k for k in masses if k <= m], default=masses[0])
+                hi = min([k for k in masses if k >= m], default=masses[-1])
+                w = 0.0 if hi == lo else (m - lo) / (hi - lo)
+                curve.append((1 - w) * u_of(lo, m) + w * u_of(hi, m) if w > 0 else u_of(lo, m))
+            curve = np.array(curve)
+            fine = np.stack([np.interp(mc.window, grid, curve[:, j]) for j in range(2)], axis=1)
+            info[method]["u_scaled"] = {str(t): [float(np.interp(t, grid, curve[:, j])) for j in range(2)] for t in tests}
+            for t, obs in tests.items():
+                for c in range(PSEUDO):
+                    u = mc.statistic(obs[c * CHUNK:(c + 1) * CHUNK])
+                    rows.append({"truth": t, "chunk": c, "method": method + "_scaled",
+                                 "estimate": float(mc.window[np.argmin(np.sum((u[None, :] - fine) ** 2, axis=1))])})
         log(f"{method}: {mc.training_info[0]}")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -92,7 +112,8 @@ def analyze(src):
     runs = [json.loads(p.read_text()) for p in sorted(Path(src).glob("trainsize_s*_n*.json"))]
     sizes, seeds = sorted({d["n"] for d in runs}), sorted({d["seed"] for d in runs})
     summary = []
-    for method in ("sbi_mlp", "sbi_lin"):
+    methods = [m for m in ("sbi_mlp", "sbi_mlp_scaled", "sbi_lin", "sbi_lin_scaled") if any(r["method"] == m for r in runs[0]["rows"])]
+    for method in methods:
         print(f"\n{method}: n | steps | bias at 437.5/487.5/537.5 (mean over seeds, ± seed sd) | max |bias| 400-600 | "
               f"slope (437.5-537.5) | sd per 10k dataset")
         for n in sizes:
@@ -106,8 +127,8 @@ def analyze(src):
                 sd = float(np.sqrt(np.mean([np.var(e[t], ddof=1) for t in TEST_MID])))
                 slope = float(np.polyfit(TEST_MID, [mean[t] for t in TEST_MID], 1)[0])
                 per.append({"seed": d["seed"], "bias": {t: mean[t] - t for t in mean}, "sd": sd, "slope": slope,
-                            "steps": d["info"][method]["training"][0]["steps"],
-                            "val_ce": d["info"][method]["training"][0]["best_val_ce"]})
+                            "steps": d["info"][method.replace("_scaled", "")]["training"][0]["steps"],
+                            "val_ce": d["info"][method.replace("_scaled", "")]["training"][0]["best_val_ce"]})
             truths = sorted(per[0]["bias"])
             b = {t: [p["bias"][t] for p in per] for t in truths}
             row = {"method": method, "n": n, "seeds": len(per),
@@ -168,5 +189,6 @@ if __name__ == "__main__":
     p.add_argument("--max-steps", type=int, default=6000)
     p.add_argument("--eval-every", type=int, default=25)
     p.add_argument("--patience", type=int, default=20)
+    p.add_argument("--scaled", action="store_true", help="also estimate with the energy-scaling-prior curve")
     a = p.parse_args()
     run(a) if a.mode == "run" else analyze(a.src)

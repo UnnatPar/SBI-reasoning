@@ -1,0 +1,26 @@
+
+sbi_mlp: n | steps | bias at 437.5/487.5/537.5 (mean over seeds, ± seed sd) | max |bias| 400-600 | slope (437.5-537.5) | sd per 10k dataset
+n=  3000   775 st   -0.58±0.76  +0.06±0.31  +0.91±0.18  max  2.94  slope 1.015  sd 0.878  val CE 0.8338
+n= 30000  1575 st   -8.75±0.83  -0.82±0.36  +1.43±0.14  max 10.34  slope 1.102  sd 0.922  val CE 0.8034
+n=100000  2133 st  -10.12±1.59  -1.20±0.17  +1.98±0.58  max 11.15  slope 1.121  sd 0.946  val CE 0.8010
+n=300000  2233 st  -11.10±1.88  -1.29±0.35  +2.26±0.60  max 12.05  slope 1.134  sd 0.970  val CE 0.8008
+
+sbi_mlp_scaled: n | steps | bias at 437.5/487.5/537.5 (mean over seeds, ± seed sd) | max |bias| 400-600 | slope (437.5-537.5) | sd per 10k dataset
+n=  3000   775 st   +0.04±0.09  +0.34±0.14  +0.17±0.15  max  0.60  slope 1.001  sd 0.884  val CE 0.8338
+n= 30000  1575 st   +0.15±0.03  +0.36±0.12  +0.44±0.27  max  0.93  slope 1.003  sd 0.891  val CE 0.8034
+n=100000  2133 st   +0.18±0.16  +0.35±0.09  +0.48±0.25  max  0.75  slope 1.003  sd 0.902  val CE 0.8010
+n=300000  2233 st   +0.17±0.21  +0.41±0.07  +0.48±0.24  max  0.81  slope 1.003  sd 0.922  val CE 0.8008
+
+sbi_lin: n | steps | bias at 437.5/487.5/537.5 (mean over seeds, ± seed sd) | max |bias| 400-600 | slope (437.5-537.5) | sd per 10k dataset
+n=  3000  4558 st   +0.36±0.98  +0.90±0.77  +0.76±0.76  max  1.02  slope 1.004  sd 1.823  val CE 0.9974
+n= 30000  5492 st   +0.33±0.90  +0.85±0.64  +0.74±0.59  max  1.00  slope 1.004  sd 1.851  val CE 0.9960
+n=100000  5517 st   +0.35±0.85  +0.86±0.58  +0.75±0.55  max  0.99  slope 1.004  sd 1.847  val CE 0.9960
+n=300000  4617 st   +0.34±0.88  +0.82±0.65  +0.70±0.60  max  0.95  slope 1.004  sd 1.848  val CE 0.9962
+
+sbi_lin_scaled: n | steps | bias at 437.5/487.5/537.5 (mean over seeds, ± seed sd) | max |bias| 400-600 | slope (437.5-537.5) | sd per 10k dataset
+n=  3000  4558 st   -0.00±1.05  +0.86±0.82  +0.78±0.84  max  1.02  slope 1.008  sd 1.831  val CE 0.9974
+n= 30000  5492 st   +0.13±0.93  +0.90±0.65  +0.87±0.66  max  1.05  slope 1.007  sd 1.858  val CE 0.9960
+n=100000  5517 st   +0.20±0.91  +0.93±0.62  +0.91±0.63  max  1.08  slope 1.007  sd 1.856  val CE 0.9960
+n=300000  4617 st   +0.21±0.89  +0.89±0.64  +0.89±0.64  max  1.03  slope 1.007  sd 1.854  val CE 0.9962
+
+wrote /Users/Unnat/UW/SBI-reasoning/results/trainsize/fig_trainsize.png
