@@ -34,6 +34,26 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 from sbi_dgpo import Reward, evaluate, log, reconstruct, train_models  # noqa: E402
 from sbi_reasoning.models import ConditionalFlow, Standardizer, train_dgpo  # noqa: E402
+from sbi_reasoning.moment_curve import full_features  # noqa: E402
+from sbi_reasoning.physics import reconstruct_parent_masses  # noqa: E402
+
+EXTRA = ["m1", "m2", "m_min", "m_max", "E_nu1", "E_nu2", "pT_nu1", "pT_nu2"]  # full_features columns 20..27 (log1p)
+HIST = np.linspace(0, 1200, 61)
+
+
+def diagnose(obs, nu, full_mc):
+    """Per-event parent-mass distribution shape, and how the full estimator's statistic u decomposes over features:
+    u = mean over events of (scaled features) @ (w_k+1 - w_k), averaged over folds (linear moment curve only)."""
+    m = reconstruct_parent_masses(obs[:, :8].reshape(-1, 2, 4), nu.reshape(-1, 2, 3), 0.0).ravel()
+    q = np.percentile(m, [2.5, 16, 50, 84, 97.5])
+    phi = full_features(obs, nu)
+    contrib = np.zeros((2, phi.shape[1]))
+    for scaler, weight, _ in full_mc.folds:
+        z = scaler.transform(phi).astype(np.float64).mean(0)
+        contrib += np.stack([z * (weight[1] - weight[0]), z * (weight[2] - weight[1])]) / len(full_mc.folds)
+    return {"mean": float(m.mean()), "sd": float(m.std()), "skew": float(((m - m.mean()) ** 3).mean() / m.std() ** 3),
+            "q": q.tolist(), "hist": np.histogram(m, HIST)[0].tolist(),
+            "extra_mean": phi[:, 20:28].mean(0).tolist(), "u_contrib": contrib.tolist()}
 
 TRUTHS = [437.5, 487.5, 537.5]
 
@@ -99,7 +119,7 @@ def run(args):
     log(f"seed {args.seed}: reward machinery ready, visible estimates " +
         ", ".join(f"{t:g}->{v:.1f}" for t, v in visible.items()))
 
-    rows, training = [], {}
+    rows, training, diag = [], {}, {}
     for n in args.sizes:
         obs = np.concatenate([pool[m]["observables"][:n] for m in masses])
         nu = np.concatenate([pool[m]["neutrino_target"][:n] for m in masses])
@@ -122,8 +142,12 @@ def run(args):
                            s.dgpo, s.sampling, 8192, device, np.random.default_rng([args.seed, 31, int(t * 10)]),
                            estimator=reward)
                 policies["sbi_dgpo"] = policy.eval()
+            if args.diag:
+                diag.setdefault(n, {}).setdefault(t, {})["truth"] = diagnose(d["observables"], d["neutrino_target"], s.full_mc)
             for name, pol in policies.items():
                 nu_hat = reconstruct(pol, d["observables"], cs, ts, s.sampling, noise, device)
+                if args.diag:
+                    diag[n][t][name] = diagnose(d["observables"], nu_hat, s.full_mc)
                 m = evaluate(d["observables"], d["neutrino_target"], nu_hat, t, s.evaluation, estimators)
                 rows.append({"seed": args.seed, "n": n, "truth": t, "method": name, "visible_bias": visible[t] - t,
                              **{k: v for k, v in m.items() if not k.endswith("_hist")}})
@@ -132,7 +156,7 @@ def run(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / f"reco_lowstat_s{args.seed}.json").write_text(json.dumps({"seed": args.seed, "args": vars(args), "rows": rows,
-                                                                    "training": training, "wall_s": time.time() - start}))
+                                                                    "training": training, "diag": diag, "wall_s": time.time() - start}))
     log(f"done in {time.time() - start:.0f} s")
 
 
@@ -201,5 +225,6 @@ if __name__ == "__main__":
     p.add_argument("--linear-epochs", type=int, default=100)
     p.add_argument("--flow-max-steps", type=int, default=12000)
     p.add_argument("--skip-dgpo", action="store_true")
+    p.add_argument("--diag", action="store_true", help="save mass-distribution shapes and full-estimator attributions")
     a = p.parse_args()
     run(a) if a.mode == "run" else analyze(a.src)
