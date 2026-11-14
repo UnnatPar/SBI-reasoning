@@ -13,7 +13,7 @@ import modal
 
 ROOT = Path(__file__).resolve().parents[1]
 SIZES = [1000, 3000, 10000, 30000, 100000, 300000]
-SEEDS = [0, 1, 2, 3, 4]
+SEEDS = [int(x) for x in __import__("os").environ.get("TS_SEEDS", "0,1,2,3,4").split(",")]
 image = (modal.Image.debian_slim(python_version="3.12")
          .pip_install("torch==2.8.0", "numpy>=2.0", "pyyaml", "scipy", "matplotlib")
          .add_local_dir(ROOT / "scripts", "/repo/scripts", ignore=["__pycache__"])

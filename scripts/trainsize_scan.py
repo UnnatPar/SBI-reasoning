@@ -67,7 +67,10 @@ def run(args):
         mc = MomentCurve(visible_features, masses, 50.0, h).fit_fixed(
             (train,), lab(n), (es,), lab(N_ES), (anchor,), lab(N_ANCHOR), seed=seed * 1000 + s,
             max_steps=args.max_steps, eval_every=args.eval_every, patience=args.patience)
-        info[method] = {"training": mc.training_info, "anchors": mc.anchors.tolist()}
+        info[method] = {"training": mc.training_info, "anchors": mc.anchors.tolist(),
+                        # E_m[u] on all test events at each truth vs the quadratic the estimator interpolates with
+                        "u_mean": {str(t): mc.statistic(obs).tolist() for t, obs in tests.items()},
+                        "u_curve": {str(t): mc.curve[np.argmin(np.abs(mc.window - t))].tolist() for t in tests}}
         for t, obs in tests.items():
             for c in range(PSEUDO):
                 rows.append({"truth": t, "chunk": c, "method": method,
