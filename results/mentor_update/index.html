@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SBI-reasoning update, Nov 11–14</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+:root {
+  /* layout: one reading column, figures full-width beneath each finding; tables for numbers */
+  --bg: #f6f7f9;
+  --paper: #ffffff;
+  --ink: #1b2330;
+  --muted: #5b6676;
+  --rule: #d9dee6;
+  --accent: #1f5fa8;
+  --good: #1d7a4a;
+  --bad: #b23b2e;
+  --display: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12161c; --paper: #1a2029; --ink: #e4e8ee; --muted: #9aa5b4; --rule: #2e3644;
+    --accent: #7fb0ea; --good: #5cc28c; --bad: #ec7f72; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #12161c; --paper: #1a2029; --ink: #e4e8ee; --muted: #9aa5b4; --rule: #2e3644;
+  --accent: #7fb0ea; --good: #5cc28c; --bad: #ec7f72; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 16px/1.6 var(--body); }
+main { max-width: 980px; margin: 0 auto; padding: 32px 20px 64px; display: grid; gap: 28px; }
+header { display: grid; gap: 6px; }
+h1, h2, h3 { font-family: var(--display); line-height: 1.25; text-wrap: balance; margin: 0; }
+h1 { font-size: 2rem; }
+h2 { font-size: 1.45rem; }
+h3 { font-size: 1.1rem; margin-top: 6px; }
+.sub { color: var(--muted); }
+section { background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; padding: 22px 24px; display: grid; gap: 12px; }
+.tag { font: 500 0.78rem var(--body); letter-spacing: .04em; text-transform: uppercase; color: var(--accent); }
+p, ul, ol { margin: 0; max-width: 70ch; }
+ul, ol { padding-left: 1.2em; display: grid; gap: 4px; }
+.tldr { border-left: 3px solid var(--accent); padding: 4px 0 4px 14px; }
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: .93rem; min-width: 520px; }
+th, td { border-bottom: 1px solid var(--rule); padding: 6px 12px 6px 0; text-align: right; white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; white-space: normal; }
+thead th { color: var(--muted); font-weight: 500; }
+.win { color: var(--good); font-weight: 600; }
+.lose { color: var(--bad); }
+figure { margin: 0; display: grid; gap: 6px; }
+figure img { width: 100%; height: auto; border: 1px solid var(--rule); border-radius: 4px; background: #fff; }
+figcaption { color: var(--muted); font-size: .88rem; max-width: 90ch; }
+code { font: .9em var(--mono); }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 24px; }
+.box { border: 1px solid var(--rule); border-radius: 6px; padding: 12px 14px; display: grid; gap: 6px; }
+.box b { font-weight: 600; }
+a { color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <h1>SBI-reasoning update, Nov 11–14</h1>
+  <p class="sub">Follow-up on your three comments on the v2 deck: 3-template closure, the MLP mass-dependent bias, and reconstruction in the low-statistics regime. Toy only; all numbers are 3 seeds or more.</p>
+</header>
+
+<section>
+  <span class="tag">Summary</span>
+  <ol class="tldr">
+    <li><b>Template fit with only 400/500/600:</b> closes for visible MT2 (σ 0.95 → 0.95 GeV, bias ≤ 0.6 GeV). Reconstructed-mass fits get worse and undercover, because the reconstructed peak does not morph linearly between templates.</li>
+    <li><b>MLP bias, diagnosed and fixed:</b> the bias grows with training size (−0.3 → −11 GeV at 437.5) because a better classifier makes the moment curve bend away from the 3-point quadratic. Replacing the quadratic with an <i>energy-scaling prior</i> built from the same 3 templates gives |bias| &lt; 1 GeV at every size and slope 1.003.</li>
+    <li><b>Low statistics, reconstruction:</b> scored per event against true neutrinos, a reconstructor that uses the visible SBI mass estimate (as a per-event DGPO reward, or as a flow input) beats the plain supervised reconstructor trained on 100k labeled events/template using only 3k. Controls with a wrong mass or no SBI mass show no gain. The original batch-level SBI-DGPO reward makes reconstruction worse.</li>
+  </ol>
+</section>
+
+<section>
+  <span class="tag">Frame</span>
+  <h2>What every study below shares</h2>
+  <div class="grid2">
+    <div class="box"><b>Toy process</b><span>Pair-produced parents of mass m, each → ℓν (massless), parent momentum ~ double exponential around 1 TeV. Detector: 2% lepton energy resolution, 5 GeV MET resolution. Visible input per event: two lepton four-vectors + MET (10 numbers).</span></div>
+    <div class="box"><b>Simulation budget</b><span>Templates at 400, 500, 600 GeV only. Test truths 437.5 / 487.5 / 537.5 GeV (off-grid). Inference on 10k-event pseudo-datasets.</span></div>
+    <div class="box"><b>SBI mass estimator</b><span>Classifier on the 3 templates; dataset statistic u = mean per-event log-likelihood ratios (log p500 − log p400, log p600 − log p500); mass = where u lands on the calibration curve E<sub>m</sub>[u].</span></div>
+    <div class="box"><b>Reconstructor</b><span>Conditional rectified flow, ν momenta given the 10 visible numbers; samples (not a point estimate). Trained by flow matching on true ν; optionally fine-tuned by DGPO.</span></div>
+  </div>
+</section>
+
+<section>
+  <span class="tag">Comment 1</span>
+  <h2>Template fit with the 400/500/600 templates only</h2>
+  <p>Quantile morphing between the 3 templates (100 GeV steps) vs the previous 9 templates (25 GeV). Closure at 9 masses, including the unused templates as pseudo-data.</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Fit variable</th><th>σ, 9 templates (GeV)</th><th>σ, 3 templates (GeV)</th><th>Bias, 3 templates</th><th>Pull sd / 1σ coverage, 3 templates</th></tr></thead>
+    <tbody>
+      <tr><td>Visible MT2</td><td>0.95</td><td>0.95</td><td>−0.2 to −0.6</td><td>1.31 / —</td></tr>
+      <tr><td>Supervised-flow reco mass</td><td>1.97</td><td>2.10</td><td>to −3.6</td><td>— / 0.47</td></tr>
+      <tr><td>Truth-DGPO reco mass</td><td>1.60</td><td>1.96</td><td>to −5.5</td><td>— / 0.21</td></tr>
+      <tr><td>SBI-DGPO reco mass</td><td>2.19</td><td>2.25</td><td>&lt; 1.1</td><td>3.5 / —</td></tr>
+    </tbody>
+  </table></div>
+  <figure><img src="img/fig_closure.png" alt="Closure bias per truth mass for 3- and 9-template fits"><figcaption>The reconstructed-mass percentiles bend 3–5 GeV between templates; the MT2 endpoint bends less than 1 GeV. Likely cause (untested): the reconstructor was trained only at 400/500/600.</figcaption></figure>
+</section>
+
+<section>
+  <span class="tag">Comment 3</span>
+  <h2>The MLP mass-dependent bias</h2>
+  <h3>Diagnosis: scan training size with fixed validation</h3>
+  <p>Training sets are nested (1k → 300k events/template). The early-stopping set (20k/template) and the set used to measure the calibration anchors (50k/template) are fixed and independent, so only the training data changes. 5 seeds.</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Training events / template</th><th>1k</th><th>3k</th><th>10k</th><th>30k</th><th>100k</th><th>300k</th></tr></thead>
+    <tbody>
+      <tr><td>MLP bias at 437.5 (GeV)</td><td>+0.3</td><td>−0.5</td><td>−6.4</td><td>−9.1</td><td>−10.5</td><td>−11.3</td></tr>
+      <tr><td>MLP bias at 537.5 (GeV)</td><td>+1.2</td><td>+1.2</td><td>+1.6</td><td>+1.9</td><td>+2.4</td><td>+2.5</td></tr>
+      <tr><td>MLP spread per dataset (GeV)</td><td>1.00</td><td>0.89</td><td>0.93</td><td>0.93</td><td>0.96</td><td>0.96</td></tr>
+      <tr><td>Linear, max |bias| (GeV)</td><td>0.85</td><td>0.82</td><td>0.79</td><td>0.78</td><td>0.77</td><td>0.75</td></tr>
+    </tbody>
+  </table></div>
+  <p>Bias is zero at 400/500/600 and largest between them; precision does not improve with more data. Cause: the calibration curve E<sub>m</sub>[u] is a quadratic through the 3 anchors. The informative events are the few beyond the lower template's kinematic endpoint (MT2 &gt; 400 GeV is impossible at m = 400), which a well-trained classifier scores at ~15 nats. Their fraction rises from almost zero just above 400 (0.1% at 400, 2.2% at 425, 5.2% at 450, 12.5% at 500), so the true curve is flat near 400 and steep in the middle, and the quadratic misses it in the gaps. A sharper classifier weights those events more, so the miss grows with training.</p>
+  <figure><img src="img/fig_curves.png" alt="Measured calibration curve vs quadratic, per training size"><figcaption>Measured E<sub>m</sub>[u] (dots) vs the 3-anchor quadratic (lines), normalised to the 400→600 span. MLP deviation at 437.5 grows from −0.3% (1k) to −2.8% (300k) of the span; the linear classifier stays &lt; 0.8% at every size.</figcaption></figure>
+
+  <h3>Fix: energy-scaling prior in place of the quadratic</h3>
+  <p>In a two-body decay every energy and momentum scales with the parent mass. So E<sub>m</sub>[u] at any m is computed by evaluating the classifier on template events with all 10 GeV-valued observables multiplied by m/m<sub>k</sub>, blending the two neighbouring templates; the curve is exact at 400/500/600. No other masses are simulated, and the test truths are not used. Check of the prior: fraction of events with MT2 &gt; 400 at 437 GeV, true 3.4% vs rescaled 3.5%.</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>MLP bias at 437.5 / 487.5 / 537.5 (GeV)</th><th>Quadratic</th><th>Energy-scaling prior</th></tr></thead>
+    <tbody>
+      <tr><td>3k events / template</td><td>−0.6 / +0.1 / +0.9</td><td class="win">+0.0 / +0.3 / +0.2</td></tr>
+      <tr><td>30k</td><td>−8.8 / −0.8 / +1.4</td><td class="win">+0.2 / +0.4 / +0.4</td></tr>
+      <tr><td>100k</td><td>−10.1 / −1.2 / +2.0</td><td class="win">+0.2 / +0.4 / +0.5</td></tr>
+      <tr><td>300k</td><td>−11.1 / −1.3 / +2.3</td><td class="win">+0.2 / +0.4 / +0.5</td></tr>
+      <tr><td>Max |bias| 400–600, slope (300k)</td><td>12.1, 1.134</td><td class="win">0.81, 1.003</td></tr>
+    </tbody>
+  </table></div>
+  <figure><img src="img/fig_scaled.png" alt="Bias vs truth, quadratic vs energy-scaling prior"><figcaption>3 seeds. Spread per dataset is unchanged (~0.9 GeV for one model), so the MLP keeps its 2× precision advantage over linear. Caveat: in the toy the resolution is mostly relative, so scaling is nearly exact; fixed-GeV detector effects and selection cuts would need a correction anchored at the templates (untested).</figcaption></figure>
+</section>
+
+<section>
+  <span class="tag">Comment 2</span>
+  <h2>Reconstruction in the low-statistics regime</h2>
+
+  <h3>(a) SBI classifier trained on little simulation, reconstructor fixed</h3>
+  <p>Reconstructor pretrained on 300k events and frozen; SBI classifier trained on 1k–100k events/template, early-stopped identically for every input. Ratio of σ to visible-only (MLP, 3 seeds):</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>SBI training events / template</th><th>1k</th><th>3k</th><th>10k</th><th>30k</th><th>100k</th></tr></thead>
+    <tbody>
+      <tr><td>+ supervised-flow neutrinos</td><td>1.11</td><td>1.05</td><td>0.98</td><td>0.99</td><td>0.99</td></tr>
+      <tr><td>+ truth-DGPO neutrinos</td><td>1.02</td><td>1.03</td><td>0.97</td><td>1.00</td><td>1.00</td></tr>
+      <tr><td>Raw 10 observables only (no physics summaries)</td><td>1.42</td><td>1.20</td><td>1.07</td><td>1.04</td><td>1.02</td></tr>
+    </tbody>
+  </table></div>
+  <p>No learning-efficiency gain from reconstruction for the mass measurement: the reconstructed ν are a function of the visible event, and the only low-stat gain (the raw-observables row) is already supplied by the hand-built physics summaries.</p>
+  <figure><img src="img/fig_lowstat.png" alt="SBI sigma vs training size per input arm"><figcaption>Left: SBI MLP; right: SBI linear (where reconstruction helps by a flat ~0.88×, a capacity effect, not efficiency).</figcaption></figure>
+
+  <h3>(b) Reconstructor trained on little labeled simulation</h3>
+  <p><b>Why a new metric.</b> The reconstructed-mass peak can be gamed (give the flow the mass and it reports the mass), and the precision of the final mass cannot exceed visible-only. Following the reconstruction metric in Zhang, Hsu, Low et al. (arXiv:2504.01496, cited by EveNet), we score each event against the true neutrinos:</p>
+  <ul>
+    <li><b>Momentum resolution:</b> for each of the 6 ν momentum components, (reconstructed − true) / |p<sub>ν</sub> true|; reported as σ68 = (q84 − q16)/2 and HWHM over all events.</li>
+    <li><b>Coverage:</b> fraction of true components inside the 16–84% range of 10 sampled reconstructions per event (ideal 0.68).</li>
+  </ul>
+  <p>No arm sees truth after training, so these can only improve if the reconstructed ν really get closer to the true ones. Mass-residual metrics are recorded but not used as evidence (circular for the mass-informed arms).</p>
+
+  <div class="grid2">
+    <div class="box"><b>sft</b><span>Flow matching on true ν with n labeled events/template, early-stopped on a fixed 20k/template validation set.</span></div>
+    <div class="box"><b>SBI-DGPO (original)</b><span>sft + DGPO on one unlabeled 10k dataset; one reward per batch of 1024: full-event estimate vs visible SBI estimate.</span></div>
+    <div class="box"><b>Per-event SBI reward</b><span>sft + DGPO on the same unlabeled data; each event is rewarded for both reconstructed parent masses being near m̂, the visible SBI estimate of that dataset: r<sub>i</sub> = −(m<sub>1,i</sub> − m̂)² − (m<sub>2,i</sub> − m̂)². True events satisfy this within ~4 GeV.</span></div>
+    <div class="box"><b>SBI mass as flow input</b><span>Flow conditioned on the parent mass: true template mass in training, m̂ at use.</span></div>
+    <div class="box"><b>Control: equal masses</b><span>Per-event reward −(m<sub>1,i</sub> − m<sub>2,i</sub>)² only; no SBI information.</span></div>
+    <div class="box"><b>Control: wrong mass</b><span>Per-event SBI reward aimed at m̂ + 50 GeV.</span></div>
+  </div>
+
+  <div class="tablewrap"><table>
+    <thead><tr><th>ν momentum σ68 (lower is better)</th><th>1k</th><th>3k</th><th>10k</th><th>30k</th><th>100k</th></tr></thead>
+    <tbody>
+      <tr><td>sft</td><td>0.542</td><td>0.501</td><td>0.494</td><td>0.493</td><td>0.490</td></tr>
+      <tr><td>Per-event SBI reward</td><td>0.523</td><td class="win">0.478</td><td class="win">0.458</td><td class="win">0.454</td><td class="win">0.455</td></tr>
+      <tr><td>SBI mass as flow input</td><td>0.515</td><td class="win">0.448</td><td class="win">0.423</td><td class="win">0.426</td><td class="win">0.426</td></tr>
+      <tr><td>SBI-DGPO (original, batch reward)</td><td class="lose">0.606</td><td class="lose">0.531</td><td class="lose">0.507</td><td class="lose">0.507</td><td class="lose">0.500</td></tr>
+      <tr><td>Control: equal masses</td><td>0.552</td><td>0.532</td><td>0.524</td><td>0.529</td><td>0.529</td></tr>
+      <tr><td>Control: wrong mass</td><td>0.546</td><td>0.506</td><td>0.494</td><td>0.492</td><td>0.493</td></tr>
+    </tbody>
+  </table></div>
+  <div class="tablewrap"><table>
+    <thead><tr><th>ν momentum HWHM</th><th>1k</th><th>3k</th><th>10k</th><th>30k</th><th>100k</th></tr></thead>
+    <tbody>
+      <tr><td>sft</td><td>0.385</td><td>0.317</td><td>0.292</td><td>0.291</td><td>0.287</td></tr>
+      <tr><td>Per-event SBI reward</td><td>0.358</td><td class="win">0.279</td><td class="win">0.246</td><td class="win">0.222</td><td class="win">0.224</td></tr>
+      <tr><td>SBI mass as flow input</td><td>0.358</td><td class="win">0.234</td><td class="win">0.167</td><td class="win">0.161</td><td class="win">0.157</td></tr>
+    </tbody>
+  </table></div>
+  <p><b>Learning efficiency:</b> with 3k labeled events/template, both SBI-informed arms already beat sft trained on 100k (σ68 0.478 and 0.448 vs 0.490; HWHM 0.279 and 0.234 vs 0.287), i.e. more than 30× fewer labels to reach sft's plateau. The wrong-mass control ties sft and the equal-mass control is worse, so the gain needs the correct SBI mass. Per-event credit is what makes the reward work; the batch-level reward is worst everywhere.</p>
+  <figure><img src="img/fig_reco_lowstat.png" alt="Per-event reconstruction metrics vs labeled size for all arms"><figcaption>3 seeds × 3 truths, error bars = standard error. Coverage is 0.49–0.61 for every arm (10-sample intervals understate the true interval somewhat); the SBI-informed arms are sharper without a large coverage loss.</figcaption></figure>
+</section>
+
+<section>
+  <span class="tag">Caveats and questions</span>
+  <h2>Where this stands</h2>
+  <ul>
+    <li>All results are on the toy. The SBI-informed reconstruction needs an unknown parameter shared by all events (here the parent mass, estimated to &lt; 1 GeV from the visible data). In processes where all masses are known (e.g. tt̄ with m<sub>t</sub>, m<sub>W</sub>) it has nothing to add.</li>
+    <li>m̂ is estimated from the same 10k events that are reconstructed. That is legitimate dataset-level information, but those reconstructions cannot then be reused to measure the mass (double counting; this is why the mass-conditioned flow's template fit had pull sd ≈ 13).</li>
+    <li>Question: does the 400/500/600-only rule apply to calibration as well as training? If a few extra calibration masses are allowed, they are an alternative to the energy-scaling prior.</li>
+    <li>Not yet done: a wrong-target control for the original SBI-DGPO; robustness of the SBI-informed reconstruction to an m̂ that is off by the visible estimator's actual error; a non-toy process.</li>
+  </ul>
+</section>
+
+</main>
+</body>
+</html>
