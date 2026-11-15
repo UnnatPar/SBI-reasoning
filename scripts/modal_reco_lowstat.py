@@ -47,6 +47,11 @@ if __name__ == "__main__" and sys.argv[1:] == ["spawn_diag"]:
     f = modal.Function.from_name("reco-lowstat", "run")
     print([f.spawn(s, "diag", ("--diag", "--sizes", "1000,3000,100000")).object_id for s in (0, 1, 2)])
 
+if __name__ == "__main__" and sys.argv[1:] == ["spawn_event"]:
+    # per-event SBI reward vs controls, per-event truth metrics: volume reco-lowstat:/event
+    f = modal.Function.from_name("reco-lowstat", "run")
+    print([f.spawn(s, "event", ("--arms", "sbi_dgpo,event_sbi,event_pair,event_wrong,cond")).object_id for s in (0, 1, 2)])
+
 if __name__ == "__main__" and sys.argv[1:2] == ["fetch"]:
     sub = sys.argv[2] if len(sys.argv) > 2 else ""
     out = ROOT / "outputs" / ("reco_lowstat" + (f"_{sub}" if sub else ""))
