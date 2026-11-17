@@ -24,7 +24,8 @@ image = (modal.Image.from_registry("avencast1994/evenet:1.5")
                        "rm -rf /opt/EveNet-Full/evenet && git clone --depth 1 https://github.com/EveNet-HEP/Core.git /opt/EveNet-Full/evenet",
                        "git clone --depth 1 https://github.com/EveNet-HEP/TT2L-QC-Study.git /opt/TT2L")
          .pip_install("huggingface_hub")
-         .add_local_file(HERE / "analyze_pred.py", "/opt/analyze_pred.py"))
+         .add_local_file(HERE / "analyze_pred.py", "/opt/analyze_pred.py")
+         .add_local_file(HERE / "dgpo_evenet.py", "/opt/TT2L/dgpo_evenet.py"))
 # ROOT + RooUnfold for the authors' unfolding (analysis_core/unfold.py), CPU only
 root_image = (modal.Image.micromamba(python_version="3.11")
               .micromamba_install("root=6.32", "cmake", "make", "cxx-compiler", "git", "pandas", "scipy", "awkward",
@@ -133,6 +134,58 @@ def train(tag: str, limit: float, init: str, epochs: int = 300) -> str:
     return tag
 
 
+@app.function(gpu="A100", cpu=8, memory=65536, timeout=6 * 3600, volumes={"/vol": volume}, max_containers=2)
+def dgpo(tag_in: str, tag_out: str, iterations: int = 600, extra: tuple = ()) -> str:
+    """Per-event mass-reward DGPO on the neutrino head of /vol/runs/<tag_in> (best checkpoint), unlabeled TT2L val
+    events; writes /vol/runs/<tag_out>/checkpoints/epoch=999_dgpo.ckpt for predict()."""
+    import glob
+    import os
+    os.makedirs(f"/vol/runs/{tag_out}/checkpoints", exist_ok=True)
+    best = sorted(glob.glob(f"/vol/runs/{tag_in}/checkpoints/epoch=*.ckpt"))[-1]
+    edits = {"platform.data_parquet_dir": f"{DATA}/val", "platform.number_of_workers": 1,
+             "platform.resources_per_worker": {"CPU": 8, "GPU": 1}, "platform.batch_size": 128,
+             "options.Dataset.normalization_file": f"{DATA}/train/normalization.pt",
+             "options.Training.model_checkpoint_load_path": best, "options.Training.pretrain_model_load_path": None}
+    cfg = f"/opt/TT2L/dgpo_{tag_out}.yaml"
+    _yaml("Predict_example.yaml", edits, cfg)
+    _run(["python", "dgpo_evenet.py", cfg, best, f"/vol/runs/{tag_out}/checkpoints/epoch=999_dgpo.ckpt",
+          "--iterations", str(iterations), "--log", f"/vol/runs/{tag_out}/dgpo_history.json", *extra],
+         f"/vol/runs/{tag_out}/dgpo.log")
+    return tag_out
+
+
+@app.function(cpu=1, volumes={"/vol": volume}, timeout=300)
+def cat(path: str, tail: int = 20000) -> str:
+    """Read a volume file through a container (`modal volume get` cannot reach the storage host from the laptop)."""
+    volume.reload()
+    return open(path, errors="replace").read()[-tail:]
+
+
+@app.function(cpu=4, memory=32768, volumes={"/vol": volume}, timeout=1800)
+def compare_ckpts(a: str, b: str) -> dict:
+    """Max |diff| per top-level module between checkpoints a and b, for state_dict and ema_state_dict, and between
+    a's state_dict and a's EMA weights."""
+    import torch
+    A, B = torch.load(a, map_location="cpu", weights_only=False), torch.load(b, map_location="cpu", weights_only=False)
+
+    def diff(x, y, strip=("", "")):
+        out = {}
+        for k, v in x.items():
+            k2 = k.replace(strip[0], strip[1], 1)
+            if k2 in y and torch.is_tensor(v) and v.shape == y[k2].shape:
+                m = k.replace("model.", "").split(".")[0]
+                out[m] = max(out.get(m, 0.0), float((v.float() - y[k2].float()).abs().max()))
+        return out
+    ema = A.get("ema_state_dict", {})
+    detail = [(k, list(v.shape), str(v.dtype), float((v.float() - B["state_dict"][k].float()).abs().max()),
+               k.replace("model.", "", 1) in ema)
+              for k, v in A["state_dict"].items() if ".Assignment." in k or k.startswith("model.Assignment")
+              if k in B["state_dict"] and float((v.float() - B["state_dict"][k].float()).abs().max()) > 0]
+    return {"assignment_diff_keys": detail[:40], "keys_a": list(A.keys()), "sd_a_vs_b": diff(A["state_dict"], B["state_dict"]),
+            "ema_a_vs_b": diff(A.get("ema_state_dict", {}), B.get("ema_state_dict", {})),
+            "sd_a_vs_ema_a": diff(A["state_dict"], A.get("ema_state_dict", {}), ("model.", ""))}
+
+
 @app.function(image=root_image, cpu=8, memory=65536, timeout=4 * 3600, volumes={"/vol": volume}, max_containers=2)
 def delta_d(tag: str) -> dict:
     """The authors' ΔD analysis (truth_ana / Get_ana_data / unfolding_process) on /vol/results/<tag>.pt."""
@@ -158,6 +211,11 @@ if __name__ == "__main__":
         r = modal.Function.from_name("evenet-check", "predict").spawn(sys.argv[2]).get(timeout=3 * 3600)
         print(json.dumps({k: (v if not isinstance(v, dict) else {kk: vv for kk, vv in v.items() if not kk.startswith("hist")})
                           for k, v in r.items()}, indent=1))
+    elif cmd == "cat":
+        print(modal.Function.from_name("evenet-check", "cat").remote(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 20000))
+    elif cmd == "dgpo":
+        print(modal.Function.from_name("evenet-check", "dgpo").spawn(sys.argv[2], sys.argv[3], int(sys.argv[4]),
+                                                                     tuple(sys.argv[5:])).object_id)
     elif cmd == "deltad":
         print(json.dumps(modal.Function.from_name("evenet-check", "delta_d").spawn(sys.argv[2]).get(timeout=4 * 3600), indent=1))
     elif cmd == "train":

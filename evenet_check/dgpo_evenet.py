@@ -1,0 +1,241 @@
+"""DGPO fine-tuning of EveNet's neutrino head with a per-event, label-free mass reward.
+
+    python dgpo_evenet.py config.yaml ckpt_in ckpt_out --iterations 600
+
+Runs inside the authors' image with cwd = TT2L-QC-Study and PYTHONPATH containing EveNet-Full.
+
+- Model: EveNetEngine built from the config, weights from ckpt_in (EMA weights, which prediction uses).
+- Unlabeled data: the TT2L validation files (platform.data_parquet_dir), skipping the first `skip` events (the
+  fine-tune's early-stopping events). Truth neutrinos are never read; only their padding mask (always 2 valid).
+- Candidates: K neutrino sets per event from the model's own DDIM sampler (same update rule as
+  evenet/utilities/diffusion_sampler.py, `steps` steps), in normalised feature space.
+- Reward per event and candidate, label free: -sum log(1 + ((m - M)/s)^2) over both W (lepton + nu; nu1 with l+,
+  nu2 with l-, as in TT2L-QC-Study) with M = 80.4, s = 3 GeV, and both tops (W + the b-jet from the model's own
+  predicted pairing) with M = 172.5, s = 15 GeV. Events failing the analysis preselection get zero advantage.
+- Loss (as scripts/sbi_dgpo.py train_truth_dgpo, adapted to v-prediction): within-event normalised, clipped advantages;
+  one timestep and noise per event shared by its K candidates; DGPO preference loss on (policy - reference) denoising
+  errors plus beta_kl * ||v_policy - v_reference||^2.
+- Trainable: TruthGeneration and InvisibleInputProjector only, so pairing (PET body + assignment head) is unchanged.
+- Output: a copy of ckpt_in with state_dict and ema_state_dict replaced, loadable by scripts/predict.py.
+"""
+
+import argparse
+import glob
+import json
+import math
+import time
+from pathlib import Path
+
+import numpy as np
+import ray
+import torch
+import torch.nn.functional as F
+
+from evenet.control.global_config import global_config
+from evenet.network.metrics.assignment import predict as assignment_predict
+from evenet.utilities.diffusion_sampler import get_logsnr_alpha_sigma
+from evenet.utilities.tool import safe_load_state
+from scripts.engine import EveNetEngine
+from scripts.shared import make_process_fn, register_dataset
+
+M_W, S_W, M_T, S_T = 80.4, 3.0, 172.5, 15.0
+COND_KEYS = ("x", "x_mask", "conditions", "conditions_mask", "classification")
+
+
+def log(msg, t0=[time.time()]):
+    print(f"[dgpo {time.time() - t0[0]:7.1f}s] {msg}", flush=True)
+
+
+def p4_obj(x):
+    """Raw point-cloud features [log1p E, log1p pT, eta, phi, btag, isLepton, charge] -> (E, px, py, pz)."""
+    e, pt, eta, phi = torch.expm1(x[..., 0]), torch.expm1(x[..., 1]), x[..., 2], x[..., 3]
+    return torch.stack([e, pt * torch.cos(phi), pt * torch.sin(phi), pt * torch.sinh(eta)], -1)
+
+
+def p4_nu(raw):
+    """Denormalised neutrino features [log_pt, eta, phi] -> massless (E, px, py, pz)."""
+    pt, eta, phi = torch.expm1(raw[..., 0]).clamp_min(0), raw[..., 1], raw[..., 2]
+    px, py, pz = pt * torch.cos(phi), pt * torch.sin(phi), pt * torch.sinh(eta)
+    return torch.stack([torch.sqrt(px ** 2 + py ** 2 + pz ** 2), px, py, pz], -1)
+
+
+def mass(p):
+    return torch.sqrt((p[..., 0] ** 2 - (p[..., 1:] ** 2).sum(-1)).clamp_min(0))
+
+
+def event_objects(batch, assign):
+    """Leptons by charge and the b-jet of each top from the predicted pairing. assign: [t1 (B,2), t2 (B,2)] indices of
+    (b, l+) and (b, l-). Returns l+, l-, b1, b2 four-vectors (B, 4) and the preselection mask (B,)."""
+    x, m = batch["x"], batch["x_mask"].bool()
+    s = (x * m[..., None]).sum(1)
+    sel = (s[:, 4].round() == 2) & (s[:, 5].round() == 2) & (s[:, 6].round() == 0)
+    n = torch.arange(len(x), device=x.device)
+    out = {}
+    for g, (lname, bname) in enumerate((("lp", "b1"), ("lm", "b2"))):
+        cand = x[n[:, None], assign[g]]  # (B, 2, 7)
+        for name, feat in ((bname, 4), (lname, 5)):
+            hit = cand[:, :, feat] > 0.5
+            sel &= hit.any(1)
+            out[name] = p4_obj(cand[n, hit.float().argmax(1)])
+    return out["lp"], out["lm"], out["b1"], out["b2"], sel
+
+
+def reward(nu_raw, objs):
+    """nu_raw (K, B, 2, 3) denormalised; objs from event_objects. -> (K, B) reward, and mW (K, B, 2)."""
+    lp, lm, b1, b2, _ = objs
+    nu = p4_nu(nu_raw)
+    w1, w2 = lp[None] + nu[:, :, 0], lm[None] + nu[:, :, 1]
+    mw = torch.stack([mass(w1), mass(w2)], -1)
+    mt = torch.stack([mass(w1 + b1[None]), mass(w2 + b2[None])], -1)
+    r = -(torch.log1p(((mw - M_W) / S_W) ** 2).sum(-1) + torch.log1p(((mt - M_T) / S_T) ** 2).sum(-1))
+    return r, mw, mt
+
+
+def v_pred(model, xt, cond, t, mask):
+    return model.predict_diffusion_vector(noise_x=xt, cond_x=cond, time=t, mode="neutrino", noise_mask=mask)
+
+
+@torch.no_grad()
+def sample(model, cond, mask, shape, steps):
+    """The authors' DDIM update (diffusion_sampler.DDIMSampler.sample, eta=1), returning the normalised x0."""
+    b = shape[0]
+    cs = (b, 1, 1)
+    x = torch.randn(shape, device=mask.device) * mask
+    for s in range(steps, 0, -1):
+        t = torch.full((b,), s / steps, device=mask.device)
+        _, a, sg = get_logsnr_alpha_sigma(t, shape=cs)
+        _, a_, sg_ = get_logsnr_alpha_sigma(torch.full((b,), (s - 1) / steps, device=mask.device), shape=cs)
+        v = v_pred(model, x, cond, t, mask)
+        eps = v * a + x * sg
+        x0 = (x - sg * eps) / a
+        x = (a_ * x0 + sg_ * eps) * mask
+    return x
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("config")
+    p.add_argument("ckpt_in")
+    p.add_argument("ckpt_out")
+    p.add_argument("--iterations", type=int, default=600)
+    p.add_argument("--batch", type=int, default=128)
+    p.add_argument("--group", type=int, default=4)
+    p.add_argument("--steps", type=int, default=25)
+    p.add_argument("--lr", type=float, default=1e-5)
+    p.add_argument("--beta", type=float, default=10.0)
+    p.add_argument("--kl", type=float, default=0.01)
+    p.add_argument("--t-min", type=float, default=0.3)
+    p.add_argument("--skip", type=int, default=20000)
+    p.add_argument("--log", default=None)
+    a = p.parse_args()
+    log("dgpo_evenet v3 (raw weights, partial save)")
+    torch.manual_seed(0)
+    global_config.load_yaml(a.config)
+    ray.init(num_cpus=8)
+    base = Path(global_config.platform.data_parquet_dir)
+    files = sorted(map(str, base.glob("*.parquet")))
+    ds, n_events = register_dataset(files, make_process_fn(base), global_config.platform, dataset_limit=1.0)
+    log(f"unlabeled pool: {n_events} events in {len(files)} files, skipping the first {a.skip}")
+
+    dev = torch.device("cuda")
+    ckpt = torch.load(a.ckpt_in, map_location=dev, weights_only=False)
+
+    def build():  # the model cannot be deep-copied (dict_keys attributes), so the reference is built the same way
+        eng = EveNetEngine(global_config=global_config, world_size=1, total_events=n_events)
+        eng.to(dev)
+        eng.configure_model()
+        mdl = eng.model.to(dev)
+        # scripts/predict.py ends up using the raw state_dict (checked: a 0-iteration save reproduces its output),
+        # not ema_state_dict, so DGPO starts from the raw weights
+        safe_load_state(mdl, ckpt["state_dict"], verbose=False)
+        return eng, mdl
+    engine, model = build()
+    _, ref_model = build()
+    ref_model.eval().requires_grad_(False)
+    for prm in model.parameters():
+        prm.requires_grad_(False)
+    trainable = list(model.TruthGeneration.parameters()) + list(model.InvisibleInputProjector.parameters())
+    for prm in trainable:
+        prm.requires_grad_(True)
+    log(f"trainable params: {sum(q.numel() for q in trainable)} of {sum(q.numel() for q in model.parameters())}")
+    opt = torch.optim.AdamW(trainable, lr=a.lr)
+    ass_args = engine.ass_args
+    proc = global_config.event_info.process_names[0]
+    hist = []
+
+    seen, it = 0, 0
+    K = a.group
+    while it < a.iterations:
+        for raw in ds.iter_torch_batches(batch_size=a.batch, prefetch_batches=2):
+            if seen < a.skip:
+                seen += len(raw["x"])
+                continue
+            if it >= a.iterations:
+                break
+            batch = {k: v.to(dev) for k, v in raw.items() if torch.is_tensor(v)}
+            B = len(batch["x"])
+            mask = batch["x_invisible_mask"].unsqueeze(-1).float()  # (B, 2, 1)
+            shape = batch["x_invisible"].shape  # values never used
+            with torch.no_grad():
+                out = model.shared_step(batch=batch, batch_size=B, train_parameters=None)
+                pred = assignment_predict(assignments=out["assignments"][proc], detections=out["detections"][proc],
+                                          product_symbolic_groups=ass_args["step"]["product_symbolic_groups"][proc],
+                                          event_permutations=ass_args["step"]["event_permutations"][proc])
+                assign = [(g if torch.is_tensor(g) else torch.as_tensor(np.asarray(g))).to(dev).long()
+                          for g in pred["best_indices"]]
+                objs = event_objects(batch, assign)
+                cond = {k: batch[k].repeat(K, *([1] * (batch[k].dim() - 1))) for k in COND_KEYS if k in batch}
+                maskK = mask.repeat(K, 1, 1)
+                model.eval()
+                x0 = sample(model, cond, maskK, (K * B, *shape[1:]), a.steps)  # (K*B, 2, 3) normalised
+                nu_raw = model.invisible_normalizer.denormalize(x0, maskK, remove_padding=False)
+                r, mw, mt = reward(nu_raw.view(K, B, *shape[1:]), objs)
+                sel = objs[4]
+                adv = ((r - r.mean(0)) / (r.std(0, unbiased=False) + 1e-6)).clamp(-3, 3) * sel[None].float()
+            model.train()
+            t = (a.t_min + (1 - a.t_min) * torch.rand(B, device=dev)).repeat(K)
+            eps = torch.randn((B, *shape[1:]), device=dev).repeat(K, 1, 1) * maskK
+            _, al, sg = get_logsnr_alpha_sigma(t, shape=(K * B, 1, 1))
+            xt = (al * x0 + sg * eps) * maskK
+            target = (eps * al - x0 * sg) * maskK
+            v = v_pred(model, xt, cond, t, maskK) * maskK
+            with torch.no_grad():
+                v_ref = v_pred(ref_model, xt, cond, t, maskK) * maskK
+            denom = maskK.sum((1, 2)).clamp_min(1) * shape[-1]
+            l_m = (((v - target) ** 2).sum((1, 2)) / denom).view(K, B)
+            l_r = (((v_ref - target) ** 2).sum((1, 2)) / denom).view(K, B)
+            pref = -F.logsigmoid(-a.beta * (adv * (l_m - l_r)).mean(0))[sel].mean()
+            loss = pref + a.kl * ((v - v_ref) ** 2).sum() / denom.sum()
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(trainable, 1.0)
+            opt.step()
+            with torch.no_grad():
+                s = sel.cpu().numpy()
+                mwn, mtn = mw.cpu().numpy()[:, s], mt.cpu().numpy()[:, s]
+                rec = {"it": it, "reward": float(r[:, sel].mean()), "loss": float(loss),
+                       "mW_within10": float(np.mean(np.abs(mwn - M_W) < 10)),
+                       "mt_within20": float(np.mean(np.abs(mtn - M_T) < 20)),
+                       "mW_sigma68": float(np.diff(np.percentile(mwn, [16, 84]))[0] / 2),
+                       "selected": int(s.sum())}
+                hist.append(rec)
+            if it % 25 == 0 or it == a.iterations - 1:
+                log(json.dumps(rec))
+            it += 1
+    # replace only the trained modules; everything else (body, pairing head, buffers) stays byte-identical
+    trained = ("TruthGeneration.", "InvisibleInputProjector.")
+    new = {k: v.detach().clone() for k, v in model.state_dict().items() if k.startswith(trained)}
+    for k, v in new.items():
+        ckpt["state_dict"][f"model.{k}"] = v
+        if k in ckpt.get("ema_state_dict", {}):
+            ckpt["ema_state_dict"][k] = v
+    log(f"replaced {len(new)} tensors (trained modules only)")
+    Path(a.ckpt_out).parent.mkdir(parents=True, exist_ok=True)
+    torch.save(ckpt, a.ckpt_out)
+    if a.log:
+        json.dump(hist, open(a.log, "w"))
+    log(f"saved {a.ckpt_out}")
+
+
+if __name__ == "__main__":
+    main()
