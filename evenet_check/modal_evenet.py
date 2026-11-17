@@ -111,7 +111,7 @@ def train(tag: str, limit: float, init: str, epochs: int = 300) -> str:
              "options.Training.Components.GlobalEmbedding.learning_rate": body_lr,
              "options.Training.Components.PET.learning_rate": body_lr,
              "options.Training.Components.ObjectEncoder.learning_rate": body_lr,
-             "options.Dataset.dataset_limit": limit,
+             "options.Dataset.dataset_limit": limit, "options.Dataset.dataset_limit_apply_to_val_set": True,
              "options.Dataset.normalization_file": f"{DATA}/train/normalization.pt"}
     cfg = f"/opt/TT2L/train_{tag}.yaml"
     _yaml("Train_example.yaml", edits, cfg)
