@@ -25,6 +25,15 @@ image = (modal.Image.from_registry("avencast1994/evenet:1.5")
                        "git clone --depth 1 https://github.com/EveNet-HEP/TT2L-QC-Study.git /opt/TT2L")
          .pip_install("huggingface_hub")
          .add_local_file(HERE / "analyze_pred.py", "/opt/analyze_pred.py"))
+# ROOT + RooUnfold for the authors' unfolding (analysis_core/unfold.py), CPU only
+root_image = (modal.Image.micromamba(python_version="3.11")
+              .micromamba_install("root=6.32", "cmake", "make", "cxx-compiler", "git", "pandas", "scipy", "awkward",
+                                  "vector", "uproot", "matplotlib", "pytorch-cpu", channels=["conda-forge"])
+              .run_commands("git clone --depth 1 https://gitlab.cern.ch/RooUnfold/RooUnfold.git /opt/RooUnfold",
+                            "cd /opt/RooUnfold && mkdir build && cd build && cmake .. && make -j8",
+                            "git clone --depth 1 https://github.com/EveNet-HEP/TT2L-QC-Study.git /opt/TT2L",
+                            "sed -i 's|\"../RooUnfold/build/libRooUnfold.dylib\"|\"/opt/RooUnfold/build/libRooUnfold.so\"|' /opt/TT2L/analysis_core/unfold.py")
+              .add_local_file(HERE / "run_deltad.py", "/opt/TT2L/run_deltad.py"))
 volume = modal.Volume.from_name("evenet", create_if_missing=True)
 app = modal.App("evenet-check", image=image)
 DATA, CKPT = "/vol/data", "/vol/ckpt"
@@ -124,6 +133,23 @@ def train(tag: str, limit: float, init: str, epochs: int = 300) -> str:
     return tag
 
 
+@app.function(image=root_image, cpu=8, memory=65536, timeout=4 * 3600, volumes={"/vol": volume}, max_containers=2)
+def delta_d(tag: str) -> dict:
+    """The authors' ΔD analysis (truth_ana / Get_ana_data / unfolding_process) on /vol/results/<tag>.pt."""
+    import os
+    import subprocess
+    os.makedirs("/tmp/work", exist_ok=True)
+    subprocess.run("cp -r /opt/TT2L/* /tmp/work/", shell=True, check=True)
+    log = f"/vol/results/{tag}_deltad.log"
+    with open(log, "w") as f:
+        r = subprocess.run(["python", "run_deltad.py", f"/vol/results/{tag}.pt", f"/vol/results/{tag}_deltad.json"],
+                           cwd="/tmp/work", stdout=f, stderr=subprocess.STDOUT)
+    volume.commit()
+    if r.returncode:
+        raise RuntimeError(open(log).read()[-4000:])
+    return json.load(open(f"/vol/results/{tag}_deltad.json"))
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1]
     if cmd == "download":
@@ -132,6 +158,8 @@ if __name__ == "__main__":
         r = modal.Function.from_name("evenet-check", "predict").spawn(sys.argv[2]).get(timeout=3 * 3600)
         print(json.dumps({k: (v if not isinstance(v, dict) else {kk: vv for kk, vv in v.items() if not kk.startswith("hist")})
                           for k, v in r.items()}, indent=1))
+    elif cmd == "deltad":
+        print(json.dumps(modal.Function.from_name("evenet-check", "delta_d").spawn(sys.argv[2]).get(timeout=4 * 3600), indent=1))
     elif cmd == "train":
         epochs = int(sys.argv[5]) if len(sys.argv) > 5 else 300
         print(modal.Function.from_name("evenet-check", "train").spawn(sys.argv[2], float(sys.argv[3]), sys.argv[4], epochs).object_id)
