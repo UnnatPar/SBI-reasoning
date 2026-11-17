@@ -65,7 +65,8 @@ def _yaml(example: str, edits: dict, path: str) -> None:
 def _run(cmd: list, log: str) -> None:
     import os
     import subprocess
-    env = {**os.environ, "PYTHONPATH": "/opt/EveNet-Full:" + os.environ.get("PYTHONPATH", ""), "WANDB_MODE": "disabled"}
+    env = {**os.environ, "PYTHONPATH": "/opt/EveNet-Full:" + os.environ.get("PYTHONPATH", ""), "WANDB_MODE": "offline",
+           "WANDB_API_KEY": "0" * 40, "WANDB_DIR": "/tmp/wandb"}  # train.py asserts a key; offline: nothing is sent
     with open(log, "w") as f:
         r = subprocess.run(cmd, cwd="/opt/TT2L", env=env, stdout=f, stderr=subprocess.STDOUT)
     volume.commit()
@@ -80,11 +81,15 @@ def predict(tag: str) -> dict:
     import os
     os.makedirs("/vol/results", exist_ok=True)
     zeroshot = tag.startswith("zeroshot_")
+    best = None
+    if not zeroshot:  # the best checkpoint (top_k=1, named epoch=...), not last.ckpt written after early-stopping patience
+        import glob
+        best = sorted(glob.glob(f"/vol/runs/{tag}/checkpoints/epoch=*.ckpt"))[-1]
     edits = {"platform.data_parquet_dir": f"{DATA}/test_small", "platform.number_of_workers": 1,
              "platform.resources_per_worker": {"CPU": 8, "GPU": 1}, "platform.batch_size": 1024,
              "options.prediction.output_dir": "/vol/results", "options.prediction.filename": f"{tag}.pt",
              "options.Dataset.normalization_file": f"{DATA}/train/normalization.pt",
-             "options.Training.model_checkpoint_load_path": None if zeroshot else f"/vol/runs/{tag}/checkpoints",
+             "options.Training.model_checkpoint_load_path": best,
              "options.Training.pretrain_model_load_path": CKPTS[tag.split("_", 1)[1]] if zeroshot else None}
     cfg = f"/opt/TT2L/predict_{tag}.yaml"
     _yaml("Predict_example.yaml", edits, cfg)
@@ -103,7 +108,7 @@ def train(tag: str, limit: float, init: str, epochs: int = 300) -> str:
     body_lr = 5e-5 if init == "none" else 5e-6
     edits = {"platform.data_parquet_dir": f"{DATA}/train", "platform.data_parquet_val_dir": f"{DATA}/val",
              "platform.number_of_workers": 1, "platform.resources_per_worker": {"CPU": 8, "GPU": 1},
-             "logger.wandb": None, "logger.local.save_dir": f"/vol/runs/{tag}/logs",
+             "logger.wandb": {"project": "evenet-check", "run_name": tag, "tags": ["TT2L"]}, "logger.local.save_dir": f"/vol/runs/{tag}/logs",
              "options.Training.total_epochs": epochs, "options.Training.epochs": epochs,
              "options.Training.model_checkpoint_save_path": f"/vol/runs/{tag}/checkpoints",
              "options.Training.pretrain_model_load_path": CKPTS[init],
@@ -124,8 +129,9 @@ if __name__ == "__main__":
     if cmd == "download":
         print(modal.Function.from_name("evenet-check", "download").remote())
     elif cmd == "predict":
-        r = modal.Function.from_name("evenet-check", "predict").remote(sys.argv[2])
+        r = modal.Function.from_name("evenet-check", "predict").spawn(sys.argv[2]).get(timeout=3 * 3600)
         print(json.dumps({k: (v if not isinstance(v, dict) else {kk: vv for kk, vv in v.items() if not kk.startswith("hist")})
                           for k, v in r.items()}, indent=1))
     elif cmd == "train":
-        print(modal.Function.from_name("evenet-check", "train").spawn(sys.argv[2], float(sys.argv[3]), sys.argv[4]).object_id)
+        epochs = int(sys.argv[5]) if len(sys.argv) > 5 else 300
+        print(modal.Function.from_name("evenet-check", "train").spawn(sys.argv[2], float(sys.argv[3]), sys.argv[4], epochs).object_id)
