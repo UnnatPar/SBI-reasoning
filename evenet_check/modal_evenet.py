@@ -85,7 +85,7 @@ def _run(cmd: list, log: str) -> None:
 
 
 @app.function(gpu="A100", cpu=8, memory=65536, timeout=3 * 3600, volumes={"/vol": volume}, max_containers=2)
-def predict(tag: str) -> dict:
+def predict(tag: str, rep: str = "") -> dict:
     """tag zeroshot_<full|ssl>: pretrained weights loaded by shape-validated safe load, no training.
     Any other tag: the fine-tuned checkpoint dir /vol/runs/<tag>/checkpoints."""
     import os
@@ -97,16 +97,17 @@ def predict(tag: str) -> dict:
         best = sorted(glob.glob(f"/vol/runs/{tag}/checkpoints/epoch=*.ckpt"))[-1]
     edits = {"platform.data_parquet_dir": f"{DATA}/test_small", "platform.number_of_workers": 1,
              "platform.resources_per_worker": {"CPU": 8, "GPU": 1}, "platform.batch_size": 1024,
-             "options.prediction.output_dir": "/vol/results", "options.prediction.filename": f"{tag}.pt",
+             "options.prediction.output_dir": "/vol/results", "options.prediction.filename": f"{tag}{rep}.pt",
              "options.Dataset.normalization_file": f"{DATA}/train/normalization.pt",
              "options.Training.model_checkpoint_load_path": best,
              "options.Training.pretrain_model_load_path": CKPTS[tag.split("_", 1)[1]] if zeroshot else None}
-    cfg = f"/opt/TT2L/predict_{tag}.yaml"
+    out = f"{tag}{rep}"  # rep: replicate suffix, same model, fresh sampling noise
+    cfg = f"/opt/TT2L/predict_{out}.yaml"
     _yaml("Predict_example.yaml", edits, cfg)
-    _run(["python", "/opt/EveNet-Full/scripts/predict.py", cfg], f"/vol/results/{tag}_predict.log")
-    _run(["python", "/opt/analyze_pred.py", f"/vol/results/{tag}.pt", f"/vol/results/{tag}.json"],
-         f"/vol/results/{tag}_analyze.log")
-    return json.load(open(f"/vol/results/{tag}.json"))
+    _run(["python", "/opt/EveNet-Full/scripts/predict.py", cfg], f"/vol/results/{out}_predict.log")
+    _run(["python", "/opt/analyze_pred.py", f"/vol/results/{out}.pt", f"/vol/results/{out}.json"],
+         f"/vol/results/{out}_analyze.log")
+    return json.load(open(f"/vol/results/{out}.json"))
 
 
 @app.function(gpu="A100", cpu=8, memory=65536, timeout=8 * 3600, volumes={"/vol": volume}, max_containers=2)
