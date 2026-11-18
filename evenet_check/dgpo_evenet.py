@@ -12,6 +12,9 @@ Runs inside the authors' image with cwd = TT2L-QC-Study and PYTHONPATH containin
 - Reward per event and candidate, label free: -sum log(1 + ((m - M)/s)^2) over both W (lepton + nu; nu1 with l+,
   nu2 with l-, as in TT2L-QC-Study) with M = 80.4, s = 3 GeV, and both tops (W + the b-jet from the model's own
   predicted pairing) with M = 172.5, s = 15 GeV. Events failing the analysis preselection get zero advantage.
+  Optional momentum terms (off by default, 2026-11-18): --w-met adds -w log(1 + |pT(nu1+nu2) - MET|^2 / s_met^2)
+  (MET = expm1(conditions[0]), phi = conditions[1]; s_met = 18 GeV = true-nu per-component MET sigma68 on val);
+  --w-pttt adds -w log(1 + pT(t+tbar)^2 / s_pttt^2) (s_pttt = 50 GeV ~ true-nu median pT_tt, ISR recoil).
 - Loss (as scripts/sbi_dgpo.py train_truth_dgpo, adapted to v-prediction): within-event normalised, clipped advantages;
   one timestep and noise per event shared by its K candidates; DGPO preference loss on (policy - reference) denoising
   errors plus beta_kl * ||v_policy - v_reference||^2.
@@ -77,18 +80,31 @@ def event_objects(batch, assign):
             hit = cand[:, :, feat] > 0.5
             sel &= hit.any(1)
             out[name] = p4_obj(cand[n, hit.float().argmax(1)])
-    return out["lp"], out["lm"], out["b1"], out["b2"], sel
+    met = torch.expm1(batch["conditions"][:, 0])
+    met_xy = torch.stack([met * torch.cos(batch["conditions"][:, 1]), met * torch.sin(batch["conditions"][:, 1])], -1)
+    return out["lp"], out["lm"], out["b1"], out["b2"], sel, met_xy
 
 
-def reward(nu_raw, objs):
-    """nu_raw (K, B, 2, 3) denormalised; objs from event_objects. -> (K, B) reward, and mW (K, B, 2)."""
-    lp, lm, b1, b2, _ = objs
+def reward(nu_raw, objs, w_met=0.0, s_met=18.0, w_pttt=0.0, s_pttt=50.0):
+    """nu_raw (K, B, 2, 3) denormalised; objs from event_objects. -> (K, B) reward, mW, mt (K, B, 2), and momentum
+    diagnostics (K, B): |pT(nu sum) - MET|, pT(t + tbar), |dphi(t, tbar)|."""
+    lp, lm, b1, b2, _, met_xy = objs
     nu = p4_nu(nu_raw)
     w1, w2 = lp[None] + nu[:, :, 0], lm[None] + nu[:, :, 1]
+    t1, t2 = w1 + b1[None], w2 + b2[None]
     mw = torch.stack([mass(w1), mass(w2)], -1)
-    mt = torch.stack([mass(w1 + b1[None]), mass(w2 + b2[None])], -1)
+    mt = torch.stack([mass(t1), mass(t2)], -1)
     r = -(torch.log1p(((mw - M_W) / S_W) ** 2).sum(-1) + torch.log1p(((mt - M_T) / S_T) ** 2).sum(-1))
-    return r, mw, mt
+    met_res = torch.linalg.norm((nu[:, :, 0] + nu[:, :, 1])[..., 1:3] - met_xy[None], dim=-1)
+    tt = t1 + t2
+    pttt = torch.hypot(tt[..., 1], tt[..., 2])
+    dphi = torch.remainder(torch.atan2(t1[..., 2], t1[..., 1]) - torch.atan2(t2[..., 2], t2[..., 1]) + math.pi,
+                           2 * math.pi) - math.pi
+    if w_met:
+        r = r - w_met * torch.log1p((met_res / s_met) ** 2)
+    if w_pttt:
+        r = r - w_pttt * torch.log1p((pttt / s_pttt) ** 2)
+    return r, mw, mt, {"met_res": met_res, "pttt": pttt, "dphi": dphi.abs()}
 
 
 def v_pred(model, xt, cond, t, mask):
@@ -127,8 +143,13 @@ def main():
     p.add_argument("--t-min", type=float, default=0.3)
     p.add_argument("--skip", type=int, default=20000)
     p.add_argument("--log", default=None)
+    p.add_argument("--w-met", type=float, default=0.0)
+    p.add_argument("--s-met", type=float, default=18.0)
+    p.add_argument("--w-pttt", type=float, default=0.0)
+    p.add_argument("--s-pttt", type=float, default=50.0)
     a = p.parse_args()
-    log("dgpo_evenet v3 (raw weights, partial save)")
+    log(f"dgpo_evenet v4 (raw weights, partial save, momentum terms) w_met={a.w_met} s_met={a.s_met} "
+        f"w_pttt={a.w_pttt} s_pttt={a.s_pttt}")
     torch.manual_seed(0)
     global_config.load_yaml(a.config)
     ray.init(num_cpus=8)
@@ -189,7 +210,7 @@ def main():
                 model.eval()
                 x0 = sample(model, cond, maskK, (K * B, *shape[1:]), a.steps)  # (K*B, 2, 3) normalised
                 nu_raw = model.invisible_normalizer.denormalize(x0, maskK, remove_padding=False)
-                r, mw, mt = reward(nu_raw.view(K, B, *shape[1:]), objs)
+                r, mw, mt, mom = reward(nu_raw.view(K, B, *shape[1:]), objs, a.w_met, a.s_met, a.w_pttt, a.s_pttt)
                 sel = objs[4]
                 adv = ((r - r.mean(0)) / (r.std(0, unbiased=False) + 1e-6)).clamp(-3, 3) * sel[None].float()
             model.train()
@@ -217,6 +238,9 @@ def main():
                        "mW_within10": float(np.mean(np.abs(mwn - M_W) < 10)),
                        "mt_within20": float(np.mean(np.abs(mtn - M_T) < 20)),
                        "mW_sigma68": float(np.diff(np.percentile(mwn, [16, 84]))[0] / 2),
+                       "met_res_med": float(np.median(mom["met_res"].cpu().numpy()[:, s])),
+                       "pttt_med": float(np.median(mom["pttt"].cpu().numpy()[:, s])),
+                       "dphi_med": float(np.median(mom["dphi"].cpu().numpy()[:, s])),
                        "selected": int(s.sum())}
                 hist.append(rec)
             if it % 25 == 0 or it == a.iterations - 1:

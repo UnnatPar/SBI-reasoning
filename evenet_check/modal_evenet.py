@@ -25,6 +25,7 @@ image = (modal.Image.from_registry("avencast1994/evenet:1.5")
                        "git clone --depth 1 https://github.com/EveNet-HEP/TT2L-QC-Study.git /opt/TT2L")
          .pip_install("huggingface_hub")
          .add_local_file(HERE / "analyze_pred.py", "/opt/analyze_pred.py")
+         .add_local_file(HERE / "constraints_check.py", "/opt/constraints_check.py")
          .add_local_file(HERE / "dgpo_evenet.py", "/opt/TT2L/dgpo_evenet.py"))
 # ROOT + RooUnfold for the authors' unfolding (analysis_core/unfold.py), CPU only
 root_image = (modal.Image.micromamba(python_version="3.11")
@@ -155,6 +156,35 @@ def dgpo(tag_in: str, tag_out: str, iterations: int = 600, extra: tuple = ()) ->
     return tag_out
 
 
+@app.function(cpu=4, memory=32768, volumes={"/vol": volume}, timeout=1800)
+def constraints(tag: str) -> str:
+    """Momentum-balance / ttbar-system diagnostics of /vol/results/<tag>.pt (constraints_check.py)."""
+    import subprocess
+    r = subprocess.run(["python", "/opt/constraints_check.py", f"/vol/results/{tag}.pt", f"/vol/results/{tag}_constraints.json"],
+                       capture_output=True, text=True)
+    volume.commit()
+    return r.stdout[-12000:] + r.stderr[-4000:]
+
+
+@app.function(cpu=4, memory=32768, volumes={"/vol": volume}, timeout=1800)
+def peek(pattern: str = "val/*.parquet", code: str = "") -> str:
+    """Column names, shapes and a few stats of the first parquet file matching pattern; optional extra code with df."""
+    import glob
+    import io
+    import contextlib
+    import numpy as np
+    import pandas as pd
+    f = sorted(glob.glob(f"{DATA}/{pattern}"))[0]
+    df = pd.read_parquet(f)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        print(f, df.shape)
+        print(list(df.columns))
+        if code:
+            exec(code, {"df": df, "np": np, "pd": pd})
+    return buf.getvalue()
+
+
 @app.function(cpu=1, volumes={"/vol": volume}, timeout=300)
 def cat(path: str, tail: int = 20000) -> str:
     """Read a volume file through a container (`modal volume get` cannot reach the storage host from the laptop)."""
@@ -212,6 +242,10 @@ if __name__ == "__main__":
         r = modal.Function.from_name("evenet-check", "predict").spawn(sys.argv[2]).get(timeout=3 * 3600)
         print(json.dumps({k: (v if not isinstance(v, dict) else {kk: vv for kk, vv in v.items() if not kk.startswith("hist")})
                           for k, v in r.items()}, indent=1))
+    elif cmd == "constraints":
+        print(modal.Function.from_name("evenet-check", "constraints").remote(sys.argv[2]))
+    elif cmd == "peek":
+        print(modal.Function.from_name("evenet-check", "peek").remote(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else ""))
     elif cmd == "cat":
         print(modal.Function.from_name("evenet-check", "cat").remote(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 20000))
     elif cmd == "dgpo":
