@@ -1,0 +1,14 @@
+predicted ('ft1p5_full', '_r1')
+predicted ('dgpo2_full', '_r1')
+predicted ('ft1p5_full', '_r2')
+predicted ('dgpo2_full', '_r2')
+predicted ('ft1p5_full', '_r3')
+predicted ('dgpo2_full', '_r3')
+('ft1p5_full', '_r1') precision 1.876%  truth-pairing 1.947%
+('dgpo2_full', '_r1') precision 1.694%  truth-pairing 1.731%
+('ft1p5_full', '_r2') precision 1.781%  truth-pairing 1.819%
+('dgpo2_full', '_r2') precision 1.642%  truth-pairing 1.684%
+('ft1p5_full', '_r3') precision 1.819%  truth-pairing 1.896%
+('dgpo2_full', '_r3') precision 1.661%  truth-pairing 1.698%
+
+[exited with code 0]
