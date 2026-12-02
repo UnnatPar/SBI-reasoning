@@ -1,0 +1,8 @@
+00:09:21 deltad spawned dgpo2_full_c1
+00:09:21 done {'ft1p5_full_c1': 1.758, 'ft1p5_full_c2': 1.77, 'ft1p5_full_c3': 1.855, 'dgpo2_full_c2': 1.651}
+00:11:23 poll dgpo2_full_c1 RuntimeError Traceback (most recent call last):
+  File "/tmp/work/run_deltad.py", line 52, in <module>
+    main(sys.argv[1], sys.argv[2])
+  File "/tmp/work/run_deltad.py", line 36, in main
+    raw = torch.load(src
+00:11:23 done {'ft1p5_full_c1': 1.758, 'ft1p5_full_c2': 1.77, 'ft1p5_full_c3': 1.855, 'dgpo2_full_c2': 1.651}

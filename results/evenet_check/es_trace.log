@@ -1,0 +1,13 @@
+00:02:00 retry ConnectionError
+00:02:11 retry ConnectionError
+00:02:21 retry ConnectionError
+00:12:27 retry ConnectionError
+00:46:21 retry ConnectionError
+01:14:07 retry ConnectionError
+01:32:16 predicted sbiES_metm25_s0_it50 nu s68 0.813
+01:48:58 bias sbiES_metm25_s0_it50 10.31
+01:48:58 predicted sbiES_metm25_s0_it100 nu s68 0.827
+03:11:08 bias sbiES_metm25_s0_it100 16.05
+03:11:08 predicted sbiES_metm25_s0_it200 nu s68 0.824
+04:53:23 bias sbiES_metm25_s0_it200 24.92
+04:53:23 TRACE DONE

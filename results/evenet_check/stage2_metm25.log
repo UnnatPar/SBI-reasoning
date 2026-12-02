@@ -1,0 +1,19 @@
+17:39:49 target metm25 P_A 1.000000,0.000000,0.000000 iterations 600
+17:39:52 dgpo spawned ['sbidgpo_metm25_s0', 'sbidgpo_metm25_s1', 'sbidgpo_metm25_s2'] already []
+17:50:31 adapted sbidgpo_metm25_s0
+17:50:31 adapted sbidgpo_metm25_s1
+18:00:32 adapted sbidgpo_metm25_s2
+18:36:34 predicted sbidgpo_metm25_s0 pairing 0.5951 nu s68 0.804 mW s68 32.9
+18:36:34 predicted sbidgpo_metm25_s1 pairing 0.5951 nu s68 0.816 mW s68 33.6
+19:12:17 predicted sbidgpo_metm25_s2 pairing 0.5951 nu s68 0.82 mW s68 33.9
+19:12:22 predicted ft1p5_full_metm25_r2 pairing 0.5951 nu s68 0.728 mW s68 30.6
+19:47:59 predicted ft1p5_full_metm25_r3 pairing 0.5951 nu s68 0.73 mW s68 30.2
+19:48:10 predicted dgpo2_full_metm25 pairing 0.5951 nu s68 0.663 mW s68 23.4
+19:50:52 shift sbidgpo_metm25_s0 Delta 50.3512 truth 0.4451 bias +11211.82% (+9.93 sigma) precision 9.98%
+19:50:52 shift sbidgpo_metm25_s1 Delta 25.0163 truth 0.4451 bias +5520.11% (+15.07 sigma) precision 6.52%
+19:58:04 shift sbidgpo_metm25_s2 Delta 25.3106 truth 0.4451 bias +5586.23% (+0.93 sigma) precision 105.97%
+19:58:04 shift ft1p5_full_metm25 Delta 0.3919 truth 0.4451 bias -11.95% (-3.21 sigma) precision 4.22%
+19:58:04 shift ft1p5_full_metm25_r2 Delta 0.0941 truth 0.4451 bias -78.86% (-24.77 sigma) precision 15.07%
+19:58:04 shift ft1p5_full_metm25_r3 Delta 0.2373 truth 0.4451 bias -46.69% (-14.29 sigma) precision 6.13%
+20:21:49 shift dgpo2_full_metm25 Delta 0.4194 truth 0.4451 bias -5.78% (-1.93 sigma) precision 3.18%
+20:21:49 STAGE2 DONE

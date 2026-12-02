@@ -1,0 +1,13 @@
+00:03:12 deltad spawned ft1p5_full_c3
+00:03:40 projected dgpo2_full_c1 {"pred_before": 80.26512145996094, "pred_after": 8.529922524758149e-06, "true": 20.909143447875977, "met": 70.19732666015625, "true_resid_p68": 29.267093658447266}
+00:04:49 projected dgpo2_full_c2 {"pred_before": 80.21836853027344, "pred_after": 8.529922524758149e-06, "true": 20.909143447875977, "met": 70.19732666015625, "true_resid_p68": 29.267093658447266}
+00:04:49 done {'ft1p5_full_c1': 1.758, 'ft1p5_full_c2': 1.77}
+00:06:51 deltad spawned dgpo2_full_c1
+00:06:51 deltad spawned dgpo2_full_c2
+00:06:51 done {'ft1p5_full_c1': 1.758, 'ft1p5_full_c2': 1.77, 'ft1p5_full_c3': 1.855}
+00:08:53 poll dgpo2_full_c1 RuntimeError Traceback (most recent call last):
+  File "/tmp/work/run_deltad.py", line 52, in <module>
+    main(sys.argv[1], sys.argv[2])
+  File "/tmp/work/run_deltad.py", line 36, in main
+    raw = torch.load(src
+00:08:53 done {'ft1p5_full_c1': 1.758, 'ft1p5_full_c2': 1.77, 'ft1p5_full_c3': 1.855, 'dgpo2_full_c2': 1.651}

@@ -1,0 +1,11 @@
+00:11:51 deltad spawned dgpo2_full_c1
+00:11:51 done {'ft1p5_full_c1': 1.758, 'ft1p5_full_c2': 1.77, 'ft1p5_full_c3': 1.855, 'dgpo2_full_c2': 1.651}
+00:13:52 done {'ft1p5_full_c1': 1.758, 'ft1p5_full_c2': 1.77, 'ft1p5_full_c3': 1.855, 'dgpo2_full_c2': 1.651, 'dgpo2_full_c1': 1.664}
+00:15:53 done {'ft1p5_full_c1': 1.758, 'ft1p5_full_c2': 1.77, 'ft1p5_full_c3': 1.855, 'dgpo2_full_c2': 1.651, 'dgpo2_full_c1': 1.664}
+00:17:54 done {'ft1p5_full_c1': 1.758, 'ft1p5_full_c2': 1.77, 'ft1p5_full_c3': 1.855, 'dgpo2_full_c2': 1.651, 'dgpo2_full_c1': 1.664}
+00:19:55 done {'ft1p5_full_c1': 1.758, 'ft1p5_full_c2': 1.77, 'ft1p5_full_c3': 1.855, 'dgpo2_full_c2': 1.651, 'dgpo2_full_c1': 1.664}
+00:22:24 projected dgpo2_full_c3 {"pred_before": 80.48406219482422, "pred_after": 9.5367431640625e-06, "true": 20.909143447875977, "met": 70.19732666015625, "true_resid_p68": 29.267093658447266}
+00:22:24 done {'ft1p5_full_c1': 1.758, 'ft1p5_full_c2': 1.77, 'ft1p5_full_c3': 1.855, 'dgpo2_full_c2': 1.651, 'dgpo2_full_c1': 1.664}
+00:24:25 deltad spawned dgpo2_full_c3
+00:24:25 done {'ft1p5_full_c1': 1.758, 'ft1p5_full_c2': 1.77, 'ft1p5_full_c3': 1.855, 'dgpo2_full_c2': 1.651, 'dgpo2_full_c1': 1.664}
+00:26:26 done {'ft1p5_full_c1': 1.758, 'ft1p5_full_c2': 1.77, 'ft1p5_full_c3': 1.855, 'dgpo2_full_c2': 1.651, 'dgpo2_full_c1': 1.664, 'dgpo2_full_c3': 1.674}

@@ -1,0 +1,25 @@
+20:53:17 made metm50 {"file": "data_test_run_2.parquet", "n": 199887, "s": -0.5, "kind": "met", "met_ratio": 0.500000000157354}
+20:53:19 made metm375 {"file": "data_test_run_2.parquet", "n": 199887, "s": -0.375, "kind": "met", "met_ratio": 0.6249999998557006}
+20:53:24 made metp50 {"file": "data_test_run_2.parquet", "n": 199887, "s": 0.5, "kind": "met", "met_ratio": 1.5000000009707521}
+20:53:30 made jesm20 {"file": "data_test_run_2.parquet", "n": 199887, "s": -0.2, "jet_pt_ratio": 0.7999999999024686, "met_median_shift_gev": -9.593185424804688, "ht_median_shift": -46.01763916015625}
+20:53:34 made jesm10 {"file": "data_test_run_2.parquet", "n": 199887, "s": -0.1, "jet_pt_ratio": 0.9000000000554726, "met_median_shift_gev": -5.088134765625, "ht_median_shift": -23.15435791015625}
+20:53:43 made jesp10 {"file": "data_test_run_2.parquet", "n": 199887, "s": 0.1, "jet_pt_ratio": 1.0999999998512575, "met_median_shift_gev": 6.0109100341796875, "ht_median_shift": 22.764984130859375}
+20:53:43 made jesp20 {"file": "data_test_run_2.parquet", "n": 199887, "s": 0.2, "jet_pt_ratio": 1.1999999998609587, "met_median_shift_gev": 12.2525634765625, "ht_median_shift": 45.62518310546875}
+20:53:46 predict spawned ['metm50', 'metm375', 'metm125', 'metp50', 'jesm20', 'jesm10', 'jesp10', 'jesp20']
+21:30:19 predicted metm50 pairing 0.5906 nu s68 0.745
+21:46:37 predicted metm375 pairing 0.5937 nu s68 0.735
+22:03:28 predicted metm125 pairing 0.5947 nu s68 0.729
+22:21:46 predicted metp50 pairing 0.5867 nu s68 0.772
+22:36:36 predicted jesm20 pairing 0.5633 nu s68 0.765
+22:56:49 predicted jesm10 pairing 0.585 nu s68 0.739
+23:09:41 predicted jesp10 pairing 0.5942 nu s68 0.73
+23:31:56 predicted jesp20 pairing 0.5879 nu s68 0.745
+23:35:33 bias metm50 {'model': -34.51, 'truth_nu_truth_assign': 0.0} reco 0.6157
+23:35:33 bias metm375 {'model': -31.84, 'truth_nu_truth_assign': 0.0} reco 0.6408
+23:37:20 bias metm125 {'model': -10.69, 'truth_nu_truth_assign': 0.0} reco 0.8397
+23:38:49 bias metp50 {'model': 21.31, 'truth_nu_truth_assign': 0.0} reco 1.1405
+23:39:42 bias jesm20 {'model': -27.39, 'truth_nu_truth_assign': -44.36} reco 0.6826
+23:42:05 bias jesm10 {'model': -24.15, 'truth_nu_truth_assign': -13.61} reco 0.7131
+23:42:09 bias jesp10 {'model': 1.74, 'truth_nu_truth_assign': 11.29} reco 0.9565
+23:45:13 bias jesp20 {'model': 14.45, 'truth_nu_truth_assign': 28.74} reco 1.076
+23:45:13 SCAN DONE

@@ -1,0 +1,53 @@
+22:35:31 smoke ft1p5_full_c1 {"pred_before": 85.56661224365234, "pred_after": 1.0013580322265625e-05, "true": 20.909143447875977, "met": 70.19732666015625, "true_resid_p68": 29.267093658447266}
+23:22:32 projected ft1p5_full_c2 {"pred_before": 85.43663024902344, "pred_after": 8.529922524758149e-06, "true": 20.909143447875977, "met": 70.19732666015625, "true_resid_p68": 29.267093658447266}
+Traceback (most recent call last):
+  File "/Users/Unnat/.local/share/uv/tools/modal/lib/python3.13/site-packages/grpclib/client.py", line 369, in recv_initial_metadata
+    headers = await self._stream.recv_headers()
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/Unnat/.local/share/uv/tools/modal/lib/python3.13/site-packages/grpclib/protocol.py", line 342, in recv_headers
+    await self.headers_received.wait()
+  File "/Users/Unnat/.local/share/uv/python/cpython-3.13.16-macos-aarch64-none/lib/python3.13/asyncio/locks.py", line 213, in wait
+    await fut
+asyncio.exceptions.CancelledError
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/Users/Unnat/UW/SBI-reasoning/evenet_check/chain_metproj.py", line 45, in <module>
+    out[t + r] = {"project": proj.remote(t + r)}
+                             ~~~~~~~~~~~^^^^^^^
+  File "/Users/Unnat/.local/share/uv/tools/modal/lib/python3.13/site-packages/modal/_object.py", line 49, in wrapped
+    return await method(self, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/Unnat/.local/share/uv/tools/modal/lib/python3.13/site-packages/modal/_functions.py", line 2081, in remote
+    return await self._call_function(args, kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/Unnat/.local/share/uv/tools/modal/lib/python3.13/site-packages/modal/_functions.py", line 2018, in _call_function
+    return await invocation.run_function()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/Unnat/.local/share/uv/tools/modal/lib/python3.13/site-packages/modal/_functions.py", line 486, in run_function
+    await_response: api_pb2.AttemptAwaitResponse = await self.stub.AttemptAwait(
+                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<3 lines>...
+    )
+    ^
+  File "/Users/Unnat/.local/share/uv/tools/modal/lib/python3.13/site-packages/modal/_grpc_client.py", line 164, in direct
+    return await self.client._call_unary(self.wrapped_method, req, timeout=timeout, metadata=metadata)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/Unnat/.local/share/uv/tools/modal/lib/python3.13/site-packages/modal/client.py", line 533, in _call_unary
+    return await self._call_safely(coro, grpclib_method.name)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/Unnat/.local/share/uv/tools/modal/lib/python3.13/site-packages/modal/client.py", line 489, in _call_safely
+    return await request_task
+           ^^^^^^^^^^^^^^^^^^
+  File "/Users/Unnat/.local/share/uv/tools/modal/lib/python3.13/site-packages/grpclib/client.py", line 913, in __call__
+    reply = await stream.recv_message()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/Unnat/.local/share/uv/tools/modal/lib/python3.13/site-packages/grpclib/client.py", line 426, in recv_message
+    await self.recv_initial_metadata()
+  File "/Users/Unnat/.local/share/uv/tools/modal/lib/python3.13/site-packages/grpclib/client.py", line 368, in recv_initial_metadata
+    with self._wrapper:
+         ^^^^^^^^^^^^^
+  File "/Users/Unnat/.local/share/uv/tools/modal/lib/python3.13/site-packages/grpclib/utils.py", line 70, in __exit__
+    raise self._error
+grpclib.exceptions.StreamTerminatedError: Connection lost

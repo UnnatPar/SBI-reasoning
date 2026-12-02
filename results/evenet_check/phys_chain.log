@@ -1,0 +1,20 @@
+15:41:41 training ['scratch_phys01', 'scratch_phys03', 'scratch_b'] already [] {'scratch_phys01': 'fc-01M807SC1FKJS8QCFH79PRW808', 'scratch_phys03': 'fc-01M807SC5GGTBYYTTWRMQCBC17', 'scratch_b': 'fc-01M807SC9G5GPYW1MRFYTJWEZY'}
+16:05:50 trained scratch_phys01
+16:10:51 trained scratch_phys03
+16:26:54 trained scratch_b
+16:26:54 predict spawned scratch_b
+16:27:54 predict spawned scratch_phys01
+16:27:55 predict spawned scratch_phys03
+17:04:21 predicted scratch_b_p1 pairing 0.179 nu s68 0.931 mW s68 53.2
+17:07:24 deltad scratch_b_p1 2.894%
+17:38:43 predicted scratch_b_p2 pairing 0.179 nu s68 0.931 mW s68 53.2
+17:39:43 predicted scratch_phys01_p1 pairing 0.2079 nu s68 0.912 mW s68 50.6
+17:40:45 deltad scratch_b_p2 2.844%
+17:42:45 deltad scratch_phys01_p1 2.728%
+18:13:57 predicted scratch_phys01_p2 pairing 0.2079 nu s68 0.912 mW s68 50.3
+18:15:58 deltad scratch_phys01_p2 2.777%
+18:15:58 predicted scratch_phys03_p1 pairing 0.3561 nu s68 0.9 mW s68 44.1
+18:17:59 deltad scratch_phys03_p1 2.711%
+18:50:04 predicted scratch_phys03_p2 pairing 0.3561 nu s68 0.904 mW s68 44.6
+18:52:04 deltad scratch_phys03_p2 2.697%
+18:53:04 CHAIN DONE {'scratch_b_p1': 2.894, 'scratch_b_p2': 2.844, 'scratch_phys01_p1': 2.728, 'scratch_phys01_p2': 2.777, 'scratch_phys03_p1': 2.711, 'scratch_phys03_p2': 2.697}

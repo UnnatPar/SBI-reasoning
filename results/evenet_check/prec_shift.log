@@ -1,0 +1,18 @@
+10:33:37 made metm5 {"file": "data_test_run_2.parquet", "n": 199887, "s": -0.05, "kind": "met", "met_ratio": 0.9500000014624604}
+10:33:49 made metp5 {"file": "data_test_run_2.parquet", "n": 199887, "s": 0.05, "kind": "met", "met_ratio": 1.0499999991701323}
+10:33:51 predict spawned ['ft1p5_full_metm5', 'ft1p5_full_metp5', 'dgpo2_full_jesm5', 'dgpo2_full_jesp5', 'dgpo2_full_metm5', 'dgpo2_full_metp5'] existing ['ft1p5_full_jesm5', 'ft1p5_full_jesp5']
+12:13:33 predicted ft1p5_full_metm5 pairing 0.5941 nu s68 0.728
+12:24:26 predicted ft1p5_full_metp5 pairing 0.5939 nu s68 0.73
+12:48:46 predicted dgpo2_full_jesm5 pairing 0.591 nu s68 0.66
+12:56:05 predicted dgpo2_full_jesp5 pairing 0.5954 nu s68 0.647
+13:24:00 predicted dgpo2_full_metm5 pairing 0.5941 nu s68 0.652
+13:27:47 predicted dgpo2_full_metp5 pairing 0.5939 nu s68 0.65
+13:29:30 precision ft1p5_full_jesm5 4.117
+13:31:06 precision ft1p5_full_jesp5 3.682
+13:32:31 precision ft1p5_full_metm5 3.99
+13:33:56 precision ft1p5_full_metp5 3.819
+13:35:19 precision dgpo2_full_jesm5 3.784
+13:36:41 precision dgpo2_full_jesp5 3.356
+13:38:02 precision dgpo2_full_metm5 3.568
+13:39:34 precision dgpo2_full_metp5 3.448
+13:39:34 PREC DONE

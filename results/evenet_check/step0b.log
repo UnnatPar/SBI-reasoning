@@ -1,0 +1,7 @@
+21:08:54 cal ft1p5_full_c2 {"model": {"cal": -7.14, "Dreco": 0.873, "Dreco_nom": 0.9401, "unf": -54.9}, "truth_nu_truth_assign": {"cal": 0.0, "Dreco": 0.7147, "Dreco_nom": 0.7147, "unf": 0.0}}
+21:09:07 cal ft1p5_full_c3 {"model": {"cal": -6.62, "Dreco": 0.8779, "Dreco_nom": 0.9401, "unf": 13.6}, "truth_nu_truth_assign": {"cal": 0.0, "Dreco": 0.7147, "Dreco_nom": 0.7147, "unf": 0.0}}
+21:11:22 cal ft1p5_full_jes0 {"model": {"cal": 3.07, "Dreco": 0.969, "Dreco_nom": 0.9401, "unf": 80.2}, "truth_nu_truth_assign": {"cal": 0.0, "Dreco": 0.7147, "Dreco_nom": 0.7147, "unf": 0.0}}
+21:11:39 cal ft1p5_full_jesm5 {"model": {"cal": 0.83, "Dreco": 0.948, "Dreco_nom": 0.9401, "unf": -0.9}, "truth_nu_truth_assign": {"cal": -0.46, "Dreco": 0.7114, "Dreco_nom": 0.7147, "unf": -37.0}}
+21:13:59 cal ft1p5_full_jesp25 {"model": {"cal": -9.89, "Dreco": 0.8472, "Dreco_nom": 0.9401, "unf": 33.5}, "truth_nu_truth_assign": {"cal": 3.58, "Dreco": 0.7403, "Dreco_nom": 0.7147, "unf": 25.4}}
+21:14:09 cal ft1p5_full_jesp5 {"model": {"cal": -2.58, "Dreco": 0.9159, "Dreco_nom": 0.9401, "unf": 97.7}, "truth_nu_truth_assign": {"cal": 2.09, "Dreco": 0.7297, "Dreco_nom": 0.7147, "unf": 42.3}}
+STEP0B DONE

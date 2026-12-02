@@ -1,0 +1,7 @@
+21:17:32 made metm10 [{"file": "data_test_run_2.parquet", "n": 199887, "s": -0.1, "kind": "met", "met_ratio": 0.9000000001337689}]
+21:17:39 made metp10 [{"file": "data_test_run_2.parquet", "n": 199887, "s": 0.1, "kind": "met", "met_ratio": 1.0999999993020506}]
+21:52:59 predicted metm10 pairing 0.5938 nu s68 0.729 mW s68 30.2
+21:53:00 predicted metp10 pairing 0.5922 nu s68 0.736 mW s68 30.2
+21:54:59 cal metm10 {"model": {"cal": 4.17, "Dreco": 0.9793}, "truth_nu_truth_assign": {"cal": 0.0, "Dreco": 0.7147}}
+21:56:47 cal metp10 {"model": {"cal": -7.6, "Dreco": 0.8687}, "truth_nu_truth_assign": {"cal": 0.0, "Dreco": 0.7147}}
+21:56:47 STEP0M DONE
