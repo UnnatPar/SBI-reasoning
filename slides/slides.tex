@@ -1,0 +1,164 @@
+\documentclass[11pt,aspectratio=169]{beamer}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+\usecolortheme{dove}
+\usepackage{booktabs}
+\title{SBI-DGPO on EveNet ($t\bar t$ dilepton): status}
+\date{Nov 2026}
+\begin{document}
+\frame{\titlepage}
+
+\begin{frame}{Setup}
+\begin{itemize}
+\item Task: EveNet $t\bar t \to 2\ell 2\nu$ --- jet--lepton assignment + neutrino generation, then spin correlations
+\item Metric (paper): $\Delta = |C_{kk}+C_{rr}| - C_{nn} - 1$, report $\sigma_\Delta/\Delta$
+\item Model: pretrained EveNet fine-tuned on 1.5\% of training data
+\item Question: does pretrained + SBI-DGPO beat pretrained alone?
+\item SBI-DGPO (proposal):
+  \begin{itemize}
+  \item nuisance templates $\alpha \in \{-1,0,+1\}$
+  \item $C_A(\alpha|X)$ on visible, $C_B(\alpha|X,\hat Y)$ on visible + generated $\nu$
+  \item $P_A$ = dataset posterior from $C_A$; reward $r_i = \sum_\alpha P_A(\alpha)\log C_B(\alpha|X_i,\hat Y_i)$
+  \end{itemize}
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Nominal precision (no shift)}
+\centering
+\begin{tabular}{lc}
+\toprule
+model & $\sigma_\Delta/\Delta$ [\%] \\
+\midrule
+scratch (1.5\%) & $\sim$6.0 \\
+pretrained (3 reps) & 3.69 -- 3.90 \\
+pretrained + mass-reward DGPO (3 reps) & 3.47 -- 3.52 \\
+true $\nu$ + true assignment & 1.96 \\
+\bottomrule
+\end{tabular}
+
+\vspace{1em}
+\raggedright
+\begin{itemize}
+\item pretraining helps a lot; mass-reward DGPO gives a small but consistent gain on top
+\item this is with authors' closure unfolding (response = measurement), so it only measures precision, not bias
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Measuring bias under a detector shift}
+\begin{itemize}
+\item Closure unfolding pins $\Delta$ to truth by construction $\Rightarrow$ cannot see bias
+\item Unfolding a shifted file with the nominal response: two identical nominal replicates differ by 55\% $\Rightarrow$ useless
+\item Used instead: correction factor fixed at nominal
+\[ \Delta_\text{cal} = \Delta_\text{reco}(\text{target}) \cdot \frac{\Delta_\text{truth}}{\Delta_\text{reco}(\text{nominal})} \]
+\item Noise floor: re-predicting nominal 3 more times gives $-7.1,\,-6.6,\,+3.1\%$
+\item So anything inside roughly $\pm 7\%$ is not a bias
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Shifts tested}
+\begin{itemize}
+\item \textbf{JES}: jet $E$, $p_T \times (1+s)$, opposite $p_T$ shift into MET, jet-dependent event conditions recomputed. Truth unchanged.
+\item \textbf{MET scale}: MET magnitude $\times(1+s)$, everything else unchanged
+\item Same events as nominal test set (paired), so differences are purely systematic
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Does the pretrained model have a bias?}
+\begin{columns}
+\column{0.58\textwidth}
+\includegraphics[width=\textwidth]{bias_vs_shift.pdf}
+\column{0.42\textwidth}
+\begin{itemize}
+\item JES $\pm5\%$: no bias. $\nu$ resolution, pairing unchanged
+\item MET $\pm10\%$, $+25\%$: inside noise
+\item MET $-25\%$: $-28\%$ bias, only clear signal
+\item gray = nominal re-prediction spread
+\end{itemize}
+\end{columns}
+\vspace{0.5em}
+EveNet is robust to realistic shifts; only an unrealistically large MET shift breaks it.
+\end{frame}
+
+\begin{frame}{Classifiers $C_A$, $C_B$}
+\centering
+\begin{tabular}{lccc}
+\toprule
+templates & $C_A$ (visible) & $C_B$ (visible + $\nu$) & chance \\
+\midrule
+JES $-5/0/+5\%$ & 1.049 & 1.049 & 1.099 \\
+MET $-25/0/+25\%$ & 0.970 & 0.791 & 1.099 \\
+\bottomrule
+\end{tabular}
+
+\small validation cross-entropy [nats], lower is better
+
+\vspace{1em}
+\raggedright
+\begin{itemize}
+\item JES: true $\nu$ add nothing on top of visible $\Rightarrow$ reward $\log C_B$ has no signal to give
+\item MET: $\nu$ add 0.18 nats $\Rightarrow$ real handle for the reward
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Dataset posterior $P_A$}
+\centering
+\begin{tabular}{llc}
+\toprule
+target & $P_A$ over templates & correct? \\
+\midrule
+nominal & 100\% on 0 & yes \\
+JES $+5\%$ & 100\% on $+5\%$ & yes \\
+JES $+2.5\%$ & 100\% on $+5\%$ & snaps \\
+MET $-25\%$ & 100\% on $-25\%$ & yes \\
+MET $-12.5\%$ & 100\% on 0 & snaps \\
+\bottomrule
+\end{tabular}
+
+\vspace{1em}
+\raggedright
+\begin{itemize}
+\item $\sim$1M events $\Rightarrow$ $\sum_i \log C_A$ is so sharp $P_A$ always picks one template
+\item Never interpolates between templates; in-between targets get the wrong (or nominal) reward
+\end{itemize}
+\end{frame}
+
+\begin{frame}{SBI-DGPO on MET $-25\%$ target}
+\begin{columns}
+\column{0.55\textwidth}
+\includegraphics[width=\textwidth]{stage2.pdf}
+\column{0.45\textwidth}
+\small
+\begin{tabular}{lcc}
+\toprule
+ & bias [\%] & $\nu$ $\sigma_{68}$ \\
+\midrule
+pretrained & $-25$ (3 reps) & 0.73 \\
++ SBI-DGPO & $+37$ (3 seeds) & 0.80--0.82 \\
++ mass DGPO & $-22$ & 0.66 \\
+\bottomrule
+\end{tabular}
+\end{columns}
+\vspace{0.5em}
+\begin{itemize}
+\item SBI reward moves $\Delta$ in the right direction but overshoots $\sim2.5\times$, and $\nu$ get worse
+\item mass reward improves $\nu$ but does not touch the bias
+\item likely cause: per-event $\log C_B$ rewards events that look \emph{extreme} for the template, not ones that match it
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Summary}
+\begin{itemize}
+\item Pretrained EveNet: $\sigma_\Delta/\Delta \approx 3.8\%$; mass-DGPO $\approx 3.5\%$
+\item No measurable bias for JES $\pm5\%$ or MET $\pm10\%$; bias only at MET $-25\%$
+\item $P_A$ snaps to nearest template, no interpolation
+\item SBI-DGPO responds to the shift but overshoots (+37\% vs $-25\%$)
+\end{itemize}
+\vspace{1em}
+Next:
+\begin{itemize}
+\item global objective $\mathrm{JS}(P_A,P_B)$ instead of per-event reward / early stopping / stronger KL
+\item baseline training-seed replicates
+\item a realistic nuisance where pretrained actually has a bias
+\end{itemize}
+\end{frame}
+\end{document}
