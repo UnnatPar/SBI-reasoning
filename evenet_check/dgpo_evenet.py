@@ -18,6 +18,9 @@ Runs inside the authors' image with cwd = TT2L-QC-Study and PYTHONPATH containin
 - Loss (as scripts/sbi_dgpo.py train_truth_dgpo, adapted to v-prediction): within-event normalised, clipped advantages;
   one timestep and noise per event shared by its K candidates; DGPO preference loss on (policy - reference) denoising
   errors plus beta_kl * ||v_policy - v_reference||^2.
+- SBI reward (--cls, 2026-11-23; SBI_reasoning.pdf Sec. 5): r_i = sum_alpha P_A(alpha) log C_B(alpha | X_i, nu_hat_i),
+  C_B and the dataset-level P_A (--pa, from sbi_cls.dataset_posterior on the unlabeled target) replace the mass reward.
+  Events without l+, l- and two b candidates get zero advantage. The mass terms are still logged as diagnostics.
 - Trainable: TruthGeneration and InvisibleInputProjector only, so pairing (PET body + assignment head) is unchanged.
 - Output: a copy of ckpt_in with state_dict and ema_state_dict replaced, loadable by scripts/predict.py.
 """
@@ -147,10 +150,14 @@ def main():
     p.add_argument("--s-met", type=float, default=18.0)
     p.add_argument("--w-pttt", type=float, default=0.0)
     p.add_argument("--s-pttt", type=float, default=50.0)
+    p.add_argument("--cls", default=None, help="sbi_cls.py classifier file: use the SBI reward")
+    p.add_argument("--pa", default=None, help="comma-separated P_A over (-1, 0, +1)")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--save-every", type=int, default=0, help="also save to runs/<tag>_it<N>/ every N iterations (predict-able tags)")
     a = p.parse_args()
     log(f"dgpo_evenet v4 (raw weights, partial save, momentum terms) w_met={a.w_met} s_met={a.s_met} "
         f"w_pttt={a.w_pttt} s_pttt={a.s_pttt}")
-    torch.manual_seed(0)
+    torch.manual_seed(a.seed)
     global_config.load_yaml(a.config)
     ray.init(num_cpus=8)
     base = Path(global_config.platform.data_parquet_dir)
@@ -159,6 +166,12 @@ def main():
     log(f"unlabeled pool: {n_events} events in {len(files)} files, skipping the first {a.skip}")
 
     dev = torch.device("cuda")
+    if a.cls:
+        import sbi_cls
+        C_B = sbi_cls.load(a.cls, dev)["B"].requires_grad_(False)
+        PA = torch.tensor([float(v) for v in a.pa.split(",")], device=dev)
+        assert PA.shape == (3,) and abs(float(PA.sum()) - 1) < 1e-4, PA
+        log(f"SBI reward: P_A = {PA.tolist()}")
     ckpt = torch.load(a.ckpt_in, map_location=dev, weights_only=False)
 
     def build():  # the model cannot be deep-copied (dict_keys attributes), so the reference is built the same way
@@ -212,6 +225,15 @@ def main():
                 nu_raw = model.invisible_normalizer.denormalize(x0, maskK, remove_padding=False)
                 r, mw, mt, mom = reward(nu_raw.view(K, B, *shape[1:]), objs, a.w_met, a.s_met, a.w_pttt, a.s_pttt)
                 sel = objs[4]
+                if a.cls:
+                    xK, mK, cK = (batch[k].repeat(K, *([1] * (batch[k].dim() - 1))) for k in ("x", "x_mask", "conditions"))
+                    Fb, sb = sbi_cls.full_features(xK, mK, cK, nu_raw)
+                    ok = sb & torch.isfinite(Fb).all(1)
+                    lpb = torch.log_softmax(C_B(torch.nan_to_num(Fb)), -1)
+                    r = (lpb * PA).sum(-1).view(K, B)
+                    aB = (lpb.exp() * torch.tensor([-1.0, 0.0, 1.0], device=dev)).sum(-1).view(K, B)
+                    sel = ok.view(K, B).all(0)
+                    r = torch.where(sel[None], r, torch.zeros_like(r))
                 adv = ((r - r.mean(0)) / (r.std(0, unbiased=False) + 1e-6)).clamp(-3, 3) * sel[None].float()
             model.train()
             t = (a.t_min + (1 - a.t_min) * torch.rand(B, device=dev)).repeat(K)
@@ -242,10 +264,21 @@ def main():
                        "pttt_med": float(np.median(mom["pttt"].cpu().numpy()[:, s])),
                        "dphi_med": float(np.median(mom["dphi"].cpu().numpy()[:, s])),
                        "selected": int(s.sum())}
+                if a.cls:  # label-free stopping statistic: mean per-event C_B expected alpha on generated neutrinos
+                    rec["alpha_B"] = float(aB[:, sel].mean())
                 hist.append(rec)
             if it % 25 == 0 or it == a.iterations - 1:
                 log(json.dumps(rec))
             it += 1
+            if a.save_every and it % a.save_every == 0 and it < a.iterations:
+                q = Path(a.ckpt_out)  # /vol/runs/<tag>/checkpoints/x.ckpt -> /vol/runs/<tag>_it<N>/checkpoints/x.ckpt
+                save(model, ckpt, str(q.parents[1].parent / f"{q.parents[1].name}_it{it}" / q.parent.name / q.name))
+    save(model, ckpt, a.ckpt_out)
+    if a.log:
+        json.dump(hist, open(a.log, "w"))
+
+
+def save(model, ckpt, path):
     # replace only the trained modules; everything else (body, pairing head, buffers) stays byte-identical
     trained = ("TruthGeneration.", "InvisibleInputProjector.")
     new = {k: v.detach().clone() for k, v in model.state_dict().items() if k.startswith(trained)}
@@ -254,11 +287,9 @@ def main():
         if k in ckpt.get("ema_state_dict", {}):
             ckpt["ema_state_dict"][k] = v
     log(f"replaced {len(new)} tensors (trained modules only)")
-    Path(a.ckpt_out).parent.mkdir(parents=True, exist_ok=True)
-    torch.save(ckpt, a.ckpt_out)
-    if a.log:
-        json.dump(hist, open(a.log, "w"))
-    log(f"saved {a.ckpt_out}")
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    torch.save(ckpt, path)
+    log(f"saved {path}")
 
 
 if __name__ == "__main__":
